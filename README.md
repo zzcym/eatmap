@@ -86,6 +86,24 @@ sudo systemctl restart eatmap
 
 服务单元通过 `EnvironmentFile=-/etc/eatmap.env` 读取。未配置、Key 失效或额度用尽时，搜索会自动回退到百度 POI。建议在高德控制台把 Key 的 IP 白名单限制为服务器 IP。
 
+## 独立子域名入口（可选）
+
+如果希望用 `https://wheretoeat.tmword.xyz/` 访问，而不是 `https://tmword.xyz/eatmap/`：
+
+1. 在 `tmword.xyz` 的 DNS 中添加 A 记录：
+
+   ```text
+   主机记录：wheretoeat
+   记录类型：A
+   记录值：106.15.0.124
+   TTL：600
+   ```
+
+2. 把 `deploy/Caddyfile.subdomain` 的内容合并到 `/etc/caddy/Caddyfile`，执行 `systemctl reload caddy`。
+3. Caddy 会自动申请证书；根路径会重写到 `/eatmap/`，地址栏保持 `https://wheretoeat.tmword.xyz/`。
+
+子域名通常随主域名备案，不需要单独购买域名或新增备案。
+
 ## 环境变量
 
 | 变量 | 默认值 | 说明 |

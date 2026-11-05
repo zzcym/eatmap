@@ -1,0 +1,22 @@
+# 可选的独立入口：wheretoeat.tmword.xyz
+# DNS 先加一条 A 记录：wheretoeat -> 106.15.0.124
+# 然后把本文件内容合并到 /etc/caddy/Caddyfile，reload Caddy。
+# 根路径 / 会重写到 /eatmap/，地址栏保持 https://wheretoeat.tmword.xyz/
+wheretoeat.tmword.xyz {
+	encode zstd gzip
+
+	header {
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.autonavi.com https://*.is.autonavi.com; connect-src 'self' https://*.autonavi.com https://*.is.autonavi.com ws: wss:; font-src 'self' data:; worker-src 'self' blob:;"
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "geolocation=(self), microphone=(), camera=()"
+		-Server
+	}
+
+	# 子域根路径复用现有 /eatmap/ 应用；/eatmap/* 原样转发。
+	@app not path /eatmap*
+	rewrite @app /eatmap{uri}
+	reverse_proxy 127.0.0.1:3010
+}

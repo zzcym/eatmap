@@ -1,0 +1,29 @@
+[Unit]
+Description=EatMap — personal food & travel globe
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=eatmap
+Group=eatmap
+WorkingDirectory=/opt/eatmap
+EnvironmentFile=-/etc/eatmap.env
+ExecStart=/usr/local/bin/node /opt/eatmap/server/server.mjs
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3010
+Environment=DATA_DIR=/opt/eatmap/data
+Environment=DIST_DIR=/opt/eatmap/public
+Environment=COOKIE_SECURE=auto
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/eatmap/data
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,8 @@
+	# 逛吃地图（挂在 tmword.xyz/eatmap/）
+	# 站点 CSP 需要允许：
+	#   img-src ... https://*.autonavi.com https://*.is.autonavi.com
+	#   connect-src ... https://*.autonavi.com https://*.is.autonavi.com
+	#   worker-src 'self' blob:
+	handle /eatmap* {
+		reverse_proxy 127.0.0.1:3010
+	}

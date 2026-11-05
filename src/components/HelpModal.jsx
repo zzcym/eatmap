@@ -1,0 +1,78 @@
+import { useEffect } from 'react';
+import {
+  ArrowRight,
+  Globe2,
+  MapPin,
+  MousePointer2,
+  Search,
+  Sparkles,
+  X,
+} from 'lucide-react';
+
+const STEPS = [
+  {
+    icon: Globe2,
+    title: '转动这颗地球',
+    body: '按住拖动可以 360° 旋转，滚轮或双指缩放。它会自己慢慢转，想去哪里就停在哪里。',
+  },
+  {
+    icon: MousePointer2,
+    title: '点一下，留个足迹',
+    body: '点击地图上任意位置，或搜索城市、景点、餐厅。选中搜索结果后，地图会自动飞过去，并一直放大到街道级。搜店铺时先把地图移到城市附近，附近门店会优先出现。',
+  },
+  {
+    icon: MapPin,
+    title: '待玩与已玩',
+    body: '给地点选择「待玩」或「已玩」，写下只属于你的备忘录；随时可以改。',
+  },
+  {
+    icon: Sparkles,
+    title: '把好吃的公开',
+    body: '「已玩」可以公开为地点评价。地图上只显示地点名字，点击地点后才看得到具体位置和大家写的评价。',
+  },
+];
+
+export default function HelpModal({ onClose }) {
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="modal-backdrop" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="help-modal" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <button type="button" className="icon-button modal-close" onClick={onClose} aria-label="关闭">
+          <X size={18} />
+        </button>
+        <p className="eyebrow"><Search size={14} /> HOW IT WORKS</p>
+        <h2 id="help-title">逛吃地图怎么用</h2>
+        <p className="help-lead">一张地图，装下所有想去的和吃过的。</p>
+        <div className="help-steps">
+          {STEPS.map((step, index) => {
+            const Icon = step.icon;
+            return (
+              <div className="help-step" key={step.title}>
+                <span className="help-step-icon"><Icon size={18} /></span>
+                <div>
+                  <h3><span>{String(index + 1).padStart(2, '0')}</span>{step.title}</h3>
+                  <p>{step.body}</p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+        <div className="help-switch-note">
+          <Sparkles size={15} />
+          <span>右上角的开关可以在「我的足迹」和「大家公开」之间切换。</span>
+        </div>
+        <button type="button" className="primary-button help-start" onClick={onClose}>
+          开始逛吃
+          <ArrowRight size={17} />
+        </button>
+      </div>
+    </div>
+  );
+}

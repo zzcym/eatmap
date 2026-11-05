@@ -1,0 +1,120 @@
+# 逛吃地图 · Eat & Wander
+
+一颗可以随手转动的地球，也是一张能一直放大到街道的逛吃地图。
+
+## 功能
+
+- 360° 可旋转、可缩放的三维地球；缩放到城市后自动切换为街道级高德底图
+- 支持从全球一直放大到街道/店铺级别（18 级高清街道，最大可到 19 级）
+- 手动点击地图标记地点
+- 搜索城市、景点、餐厅、店铺后，地图自动转向并放大到对应位置
+- 「待玩 / 已玩」两类标记，不同颜色区分
+- 每个地点都可以写备忘录，随时修改
+- 注册 / 登录（用户名 + 自设密码；会话 30 天）
+- 「已玩」可以公开为地点评价；多个用户公开同一个地点时，地图上聚合为一个地点，点击详情才能看到全部评价和精确位置
+- 右上角切换「我的足迹 / 大家公开」
+- 响应式桌面 + 手机布局，PWA 可添加到主屏幕
+
+## 线上地址
+
+**https://tmword.xyz/eatmap/**
+
+手机浏览器打开后，可通过浏览器菜单「添加到主屏幕」当作 App 使用。
+
+扫码图：<https://tmword.xyz/eatmap/eatmap-qr.png>
+
+## 技术栈
+
+- 前端：React 19 + Vite 8 + MapLibre GL JS
+- 后端：原生 Node.js HTTP server + `node:sqlite`；仅一个纯 JS 坐标转换依赖 `gcoord`（已 vendor 到 `server/vendor`）
+- 低缩放地球：高德卫星影像 + 矢量国界
+- 街道级底图：高德栅格街道图，前端做深色化处理
+- 国内 POI 搜索：高德官方 Web 服务 POI（优先），配额用尽或失败时自动回退百度地图
+- 全球地点搜索：Photon（OpenStreetMap）
+- 坐标：数据库统一存 WGS84；高德底图显示 GCJ-02；百度 POI 从 BD-09MC 转回 WGS84
+- 部署：systemd + Caddy 反向代理，挂载在现有 `tmword.xyz` 域名下的 `/eatmap/` 路径
+
+## 本地开发
+
+```bash
+npm install
+
+# 终端 1：后端（127.0.0.1:3010）
+npm run server
+
+# 终端 2：前端（http://127.0.0.1:5173/eatmap/）
+npm run dev
+```
+
+Vite 会把 `/eatmap/api` 代理到本地后端。
+
+## 构建 / 部署
+
+```bash
+npm run build
+```
+
+服务器目录结构：
+
+```
+/opt/eatmap/
+  server/server.mjs
+  server/geo.mjs
+  server/vendor/gcoord/   # 纯 JS 坐标转换
+  public/                 # dist 构建产物
+  data/eatmap.db          # SQLite 数据库（持久化）
+```
+
+部署命令（从本机）：
+
+```bash
+tar -czf - -C server . | ssh root@your-server 'rm -rf /opt/eatmap/server/* && tar -xzf - -C /opt/eatmap/server'
+tar -czf - -C dist .   | ssh root@your-server 'rm -rf /opt/eatmap/public/* && tar -xzf - -C /opt/eatmap/public'
+ssh root@your-server 'chown -R eatmap:eatmap /opt/eatmap && systemctl restart eatmap'
+```
+
+Caddy 片段见 `deploy/Caddyfile.snippet`，systemd 单元见 `deploy/eatmap.service`。
+
+## 高德 POI Key
+
+服务器上创建 `/etc/eatmap.env`（只允许 root 读取）：
+
+```bash
+sudo sh -c 'umask 077; printf "AMAP_KEY=你的高德Web服务Key\n" > /etc/eatmap.env'
+sudo systemctl restart eatmap
+```
+
+服务单元通过 `EnvironmentFile=-/etc/eatmap.env` 读取。未配置、Key 失效或额度用尽时，搜索会自动回退到百度 POI。建议在高德控制台把 Key 的 IP 白名单限制为服务器 IP。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `3010` | 后端监听端口 |
+| `HOST` | `127.0.0.1` | 监听地址 |
+| `DATA_DIR` | `./data` | SQLite 数据目录 |
+| `DIST_DIR` | `./dist` | 前端构建目录 |
+| `COOKIE_SECURE` | `auto` | `auto` 根据 `X-Forwarded-Proto` 判断；也可设 `1` / `0` |
+| `AMAP_KEY` | 空 | 高德 Web 服务 Key；配置后优先用高德官方 POI，失败/超额自动回退百度 |
+
+## 数据备份
+
+```bash
+ssh root@your-server \
+  'cp /opt/eatmap/data/eatmap.db /opt/eatmap/data/eatmap-$(date +%F).db'
+```
+
+SQLite 使用 WAL；在线复制数据库时建议先 `sqlite3 /opt/eatmap/data/eatmap.db ".backup ..."`，或直接复制 `eatmap.db` 以及同目录的 `-wal` / `-shm` 文件。
+
+## 隐私说明
+
+- 待玩标记、未公开的已玩备忘录只有本人可见。
+- 公开评价会显示用户名与备忘录文字；地点在地图上只显示名称，点击详情后才显示精确坐标和全部评价。
+- 地点详情接口对「既不是本人标记、也没有公开评价」的地点返回 404，避免泄露他人的私有地点。
+
+## 地图数据说明
+
+- 底图瓦片来自高德地图的公开栅格服务，页面已标注「© 高德地图」。
+- 国内 POI 搜索优先走高德官方 Web 服务接口，配额用尽或接口失败时自动回退百度地图；搜索下拉框会标注实际来源。
+- 高德/百度公开接口适合个人自用；如果需要商用或大规模访问，请切换到各自开放平台的正式 API/Key，并在服务端配置。
+- 同一地点可能同时命中百度和 OpenStreetMap，前端会做名称 + 距离去重。

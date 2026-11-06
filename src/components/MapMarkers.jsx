@@ -50,13 +50,15 @@ function createPin() {
 function updatePin(element, item, scope, selected) {
   const status = itemStatus(item, scope);
   const isPublic = scope === 'public' && !item.isPreview;
-  const count = Number(item.publicCount || 0);
+  const isGroup = scope === 'group' && !item.isPreview;
+  const count = Number(item.publicCount || item.groupCount || 0);
   const classes = [
     'maplibregl-marker',
     'map-marker',
     `pin-${status}`,
     item.isPreview ? 'pin-preview' : '',
     isPublic ? 'pin-public' : '',
+    isGroup ? 'pin-group' : '',
     selected ? 'is-selected' : '',
   ]
     .filter(Boolean)
@@ -69,7 +71,13 @@ function updatePin(element, item, scope, selected) {
   element.title = item.name;
   element.setAttribute(
     'aria-label',
-    `${item.name}${count > 1 ? `，${count} 条公开评价` : ''}`
+    `${item.name}${
+      count > 1
+        ? isGroup
+          ? `，${count} 位成员共享`
+          : `，${count} 条公开评价`
+        : ''
+    }`
   );
   const name = element.querySelector('.map-pin-name');
   const counter = element.querySelector('.map-pin-count');
@@ -241,7 +249,7 @@ function updateLayout(map, records) {
       (isHovered ? 3000 : 0) +
       (isSelected ? 2000 : 0) +
       (isPreview ? 1500 : 0) +
-      (Number(record.item.publicCount || 0) > 1 ? 500 : 0) +
+      (Number(record.item.publicCount || record.item.groupCount || 0) > 1 ? 500 : 0) +
       (record.item.status === 'visited' ? 200 : 100);
     entries.push({
       element,

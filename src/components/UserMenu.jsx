@@ -5,10 +5,11 @@ import {
   LogOut,
   Smartphone,
   Sparkles,
+  UsersRound,
 } from 'lucide-react';
 import { initialOf } from '../lib/format.js';
 
-export default function UserMenu({ user, onLogout, onHelp, installPrompt, onInstall }) {
+export default function UserMenu({ user, onLogout, onHelp, onGroups, installPrompt, onInstall }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef(null);
 
@@ -64,6 +65,11 @@ export default function UserMenu({ user, onLogout, onHelp, installPrompt, onInst
               <span>手机浏览器里「添加到主屏幕」，就能像 App 一样打开。</span>
             </div>
           )}
+          <button type="button" className="menu-item" onClick={() => { setOpen(false); onGroups?.(); }}>
+            <UsersRound size={16} />
+            小团体
+            <span className="menu-hint">创建 / 加入</span>
+          </button>
           <button type="button" className="menu-item" onClick={onHelp}>
             <HelpCircle size={16} />
             使用说明

@@ -13,6 +13,7 @@ import { geoKey } from './lib/geo.js';
 import { fromMapLngLat, initialZoom, mapPadding, toMapLngLat, zoomForPlace } from './lib/coords.js';
 import AuthScreen from './components/AuthScreen.jsx';
 import DetailPanel from './components/DetailPanel.jsx';
+import GroupPanel from './components/GroupPanel.jsx';
 import MapControls from './components/MapControls.jsx';
 import MapView from './components/MapView.jsx';
 import HelpModal from './components/HelpModal.jsx';
@@ -29,7 +30,8 @@ const EMPTY_SUMMARY = { want: 0, visited: 0, publicReviews: 0, places: 0 };
 
 function readScope() {
   try {
-    return localStorage.getItem(SCOPE_KEY) === 'public' ? 'public' : 'mine';
+    const saved = localStorage.getItem(SCOPE_KEY);
+    return saved === 'public' || saved === 'group' ? saved : 'mine';
   } catch {
     return 'mine';
   }
@@ -54,7 +56,7 @@ function StatsPill({ scope, summary, loading }) {
   return (
     <div className="stats-pill" aria-live="polite">
       <span className="stats-title">
-        {scope === 'mine' ? '我的足迹' : '公开足迹'}
+        {scope === 'mine' ? '我的足迹' : scope === 'group' ? '小团体足迹' : '公开足迹'}
         {loading && <LoaderCircle size={12} className="spin" />}
       </span>
       {scope === 'mine' ? (
@@ -62,6 +64,14 @@ function StatsPill({ scope, summary, loading }) {
           <span className="stat"><i className="dot want" />待玩 <b>{summary.want || 0}</b></span>
           <span className="stat"><i className="dot visited" />已玩 <b>{summary.visited || 0}</b></span>
           <span className="stat"><i className="dot public" />公开 <b>{summary.publicReviews || 0}</b></span>
+          {summary.groupShares > 0 && (
+            <span className="stat"><i className="dot group" />团体 <b>{summary.groupShares}</b></span>
+          )}
+        </span>
+      ) : scope === 'group' ? (
+        <span className="stats-values">
+          <span className="stat"><i className="dot group" />地点 <b>{summary.places || 0}</b></span>
+          <span className="stat"><i className="dot review" />共享 <b>{summary.groupShares || 0}</b></span>
         </span>
       ) : (
         <span className="stats-values">
@@ -73,19 +83,32 @@ function StatsPill({ scope, summary, loading }) {
   );
 }
 
-function EmptyHint({ scope }) {
+function EmptyHint({ scope, onOpenGroups }) {
   return (
     <div className="empty-hint">
       <span className="empty-hint-icon">
         {scope === 'mine' ? <MousePointer2 size={18} /> : <Sparkles size={18} />}
       </span>
       <div>
-        <strong>{scope === 'mine' ? '地图上还没有你的足迹' : '还没有人公开足迹'}</strong>
+        <strong>
+          {scope === 'mine'
+            ? '地图上还没有你的足迹'
+            : scope === 'group'
+              ? '小团体还没有共享足迹'
+              : '还没有人公开足迹'}
+        </strong>
         <span>
           {scope === 'mine'
             ? '点一下地图，或者在上方搜索地点，开始你的第一站。'
-            : '把「已玩」公开成评价，别人就能在这里遇见你的推荐。'}
+            : scope === 'group'
+              ? '创建或加入一个小团体，再把标记共享给成员。'
+              : '把「已玩」公开成评价，别人就能在这里遇见你的推荐。'}
         </span>
+        {scope === 'group' && onOpenGroups && (
+          <button type="button" className="empty-hint-action" onClick={onOpenGroups}>
+            管理小团体
+          </button>
+        )}
       </div>
     </div>
   );
@@ -99,6 +122,7 @@ export default function App() {
   const [scope, setScope] = useState(readScope);
   const [markers, setMarkers] = useState([]);
   const [summary, setSummary] = useState(EMPTY_SUMMARY);
+  const [groups, setGroups] = useState([]);
   const [markersLoading, setMarkersLoading] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
   const [panel, setPanel] = useState(null);
@@ -111,8 +135,10 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [installPrompt, setInstallPrompt] = useState(null);
+  const [baseProvider, setBaseProvider] = useState('amap');
   const [hintVisible, setHintVisible] = useState(false);
 
+  const groupsReq = useRef(0);
   const detailReq = useRef(0);
   const markersReq = useRef(0);
   const draftSeq = useRef(0);
@@ -124,6 +150,25 @@ export default function App() {
     setToast({ message, type, id: Date.now() + Math.random() });
     toastTimer.current = setTimeout(() => setToast(null), 3400);
   }, []);
+
+  const loadGroups = useCallback(async () => {
+    if (!user) {
+      setGroups([]);
+      return;
+    }
+    const requestId = ++groupsReq.current;
+    try {
+      const data = await api.groups();
+      if (requestId === groupsReq.current) setGroups(Array.isArray(data.groups) ? data.groups : []);
+    } catch (error) {
+      if (error.status === 401) setUser(null);
+      else notify(error.message || '小团体加载失败。', 'error');
+    }
+  }, [user, notify]);
+
+  useEffect(() => {
+    loadGroups();
+  }, [loadGroups]);
 
   const boot = useCallback(async () => {
     setBooting(true);
@@ -426,12 +471,19 @@ export default function App() {
       setDetail(null);
       setDetailLoading(true);
       setDetailError('');
+      const sharedCount = Array.isArray(marker.groupIds) ? marker.groupIds.length : 0;
       notify(
         marker.status === 'visited'
           ? isPublic
-            ? '已公开为地点评价'
-            : '已加入「已玩」'
-          : '已加入「待玩」'
+            ? sharedCount
+              ? `已公开，并共享给 ${sharedCount} 个小团体`
+              : '已公开为地点评价'
+            : sharedCount
+              ? `已加入「已玩」，共享给 ${sharedCount} 个小团体`
+              : '已加入「已玩」'
+          : sharedCount
+            ? `已加入「待玩」，共享给 ${sharedCount} 个小团体`
+            : '已加入「待玩」'
       );
       try {
         const data = await api.place(marker.placeKey);
@@ -451,6 +503,27 @@ export default function App() {
     notify('标记已删除');
   }, [closePanel, notify]);
 
+  const openGroups = useCallback(() => {
+    if (panel === 'add') {
+      notify('先保存或取消当前标记，再管理小团体。', 'error');
+      return;
+    }
+    detailReq.current += 1;
+    setPanel('groups');
+    setDetail(null);
+    setDetailLoading(false);
+    setDetailError('');
+    setSelectedKey(null);
+    setPreview(null);
+    setDraft(null);
+    map?.easeTo({ padding: mapPadding(true), duration: 320 });
+  }, [panel, map, notify]);
+
+  const handleGroupsChanged = useCallback(async () => {
+    await loadGroups();
+    setReloadTick((tick) => tick + 1);
+  }, [loadGroups]);
+
   const handleScopeChange = useCallback(
     (next) => {
       if (next === scope) return;
@@ -459,8 +532,11 @@ export default function App() {
       try {
         localStorage.setItem(SCOPE_KEY, next);
       } catch {}
+      if (next === 'group' && groups.length === 0) {
+        setTimeout(() => openGroups(), 0);
+      }
     },
-    [closePanel, scope]
+    [closePanel, scope, groups.length, openGroups]
   );
 
   const handleLogout = useCallback(async () => {
@@ -471,6 +547,7 @@ export default function App() {
     setUser(null);
     setMarkers([]);
     setSummary(EMPTY_SUMMARY);
+    setGroups([]);
     setHelpOpen(false);
     setInstallPrompt(null);
   }, [closePanel]);
@@ -550,6 +627,7 @@ export default function App() {
         <MarkerForm
           key={draft.token}
           initial={draft}
+          groups={groups}
           onClose={() => {
             if (detail) setPanel('detail');
             else closePanel();
@@ -563,6 +641,14 @@ export default function App() {
           place={preview}
           onAdd={startAddFromPreview}
           onClose={closePanel}
+        />
+      )}
+      {panel === 'groups' && (
+        <GroupPanel
+          groups={groups}
+          onClose={closePanel}
+          onChanged={handleGroupsChanged}
+          notify={notify}
         />
       )}
     </div>
@@ -586,6 +672,7 @@ export default function App() {
         onMarkerSelect={handleMarkerSelect}
         onMapClick={handleMapClick}
         onReady={(instance) => setMap(instance)}
+        onBaseChange={setBaseProvider}
       />
 
       {user && (
@@ -595,7 +682,7 @@ export default function App() {
               <Logo />
             </div>
             <div className="topbar-search">
-              <SearchBar onSelect={handleSelectSearch} getViewport={getViewport} />
+              <SearchBar onSelect={handleSelectSearch} getViewport={getViewport} baseProvider={baseProvider} />
             </div>
             <div className="topbar-right">
               <ScopeSwitch scope={scope} onChange={handleScopeChange} />
@@ -612,6 +699,7 @@ export default function App() {
                 user={user}
                 onLogout={handleLogout}
                 onHelp={() => setHelpOpen(true)}
+                onGroups={openGroups}
                 installPrompt={installPrompt}
                 onInstall={installApp}
               />
@@ -625,7 +713,7 @@ export default function App() {
           <MapControls map={map} onReset={resetMap} />
 
           {user && !markersLoading && markers.length === 0 && !panel && (
-            <EmptyHint scope={scope} />
+            <EmptyHint scope={scope} onOpenGroups={openGroups} />
           )}
 
           <div className={`map-hint ${hintVisible && !panel && markers.length > 0 ? 'show' : ''}`}>
@@ -634,14 +722,20 @@ export default function App() {
           </div>
 
           <div className="map-attribution">
-            <a href="https://www.amap.com/" target="_blank" rel="noreferrer">© 高德地图</a>
+            {baseProvider === 'osm' ? (
+              <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+                © OpenStreetMap contributors
+              </a>
+            ) : (
+              <a href="https://www.amap.com/" target="_blank" rel="noreferrer">© 高德地图</a>
+            )}
             <span>·</span>
-            <span>POI 高德/百度</span>
+            <span>POI 高德 / 百度 / OSM</span>
           </div>
 
           <div className="map-signature" aria-hidden="true">
             <MapPin size={12} />
-            <span>{scope === 'mine' ? 'YOUR FOOTPRINTS' : 'PUBLIC FOOTPRINTS'}</span>
+            <span>{scope === 'mine' ? 'YOUR FOOTPRINTS' : scope === 'group' ? 'GROUP FOOTPRINTS' : 'PUBLIC FOOTPRINTS'}</span>
           </div>
 
           {currentPanel}

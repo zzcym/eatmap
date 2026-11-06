@@ -1,0 +1,192 @@
+import { useState } from 'react';
+import {
+  Check,
+  Copy,
+  KeyRound,
+  LoaderCircle,
+  LogIn,
+  Plus,
+  UsersRound,
+  X,
+} from 'lucide-react';
+import { api } from '../lib/api.js';
+
+export default function GroupPanel({ groups = [], onClose, onChanged, notify }) {
+  const [name, setName] = useState('');
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [copied, setCopied] = useState('');
+  const [createdCode, setCreatedCode] = useState('');
+
+  async function create(event) {
+    event.preventDefault();
+    if (busy) return;
+    const clean = name.trim();
+    if (!clean) {
+      setError('给小团体起个名字吧。');
+      return;
+    }
+    setBusy('create');
+    setError('');
+    try {
+      const data = await api.createGroup(clean);
+      setName('');
+      setCreatedCode(data.group.id);
+      notify?.(`小团体「${data.group.name}」已创建`);
+      await onChanged?.();
+    } catch (err) {
+      setError(err.message || '创建失败，请重试。');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function join(event) {
+    event.preventDefault();
+    if (busy) return;
+    const id = code.trim().toUpperCase();
+    if (!id) {
+      setError('输入小团体 ID 才能加入。');
+      return;
+    }
+    setBusy('join');
+    setError('');
+    try {
+      const data = await api.joinGroup(id);
+      setCode('');
+      setCreatedCode(data.group.id);
+      notify?.(data.joined ? `已加入「${data.group.name}」` : `你已经在「${data.group.name}」里了`);
+      await onChanged?.();
+    } catch (err) {
+      setError(err.message || '加入失败，请检查 ID。');
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function copyCode(value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(value);
+      setTimeout(() => setCopied(''), 1600);
+    } catch {}
+  }
+
+  return (
+    <section className="side-panel group-panel" aria-label="小团体">
+      <header className="panel-header">
+        <button type="button" className="icon-button" onClick={onClose} aria-label="关闭">
+          <X size={18} />
+        </button>
+        <div className="panel-header-copy">
+          <span className="panel-kicker">GROUPS</span>
+          <h2>小团体</h2>
+        </div>
+        <span className="panel-category cat-group">
+          <UsersRound size={18} />
+        </span>
+      </header>
+
+      <div className="panel-body group-body">
+        <p className="group-intro">
+          创建一个小团体，把 ID 发给朋友；他们加入后，就能看到你选择共享的标记和备忘录。
+          没有共享的标记仍然只有自己可见。
+        </p>
+
+        {createdCode && (
+          <div className="group-created">
+            <span className="group-created-icon"><KeyRound size={16} /></span>
+            <div>
+              <span>把这个 ID 发给朋友</span>
+              <strong>{createdCode}</strong>
+            </div>
+            <button
+              type="button"
+              className="icon-button small"
+              onClick={() => copyCode(createdCode)}
+              aria-label="复制团体 ID"
+              title="复制团体 ID"
+            >
+              {copied === createdCode ? <Check size={15} /> : <Copy size={15} />}
+            </button>
+          </div>
+        )}
+
+        <form className="group-form" onSubmit={create}>
+          <span className="field-label">创建小团体</span>
+          <div className="group-form-row">
+            <input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="例如：周末逛吃搭子"
+              maxLength={30}
+              autoComplete="off"
+            />
+            <button type="submit" className="primary-button compact" disabled={busy === 'create'}>
+              {busy === 'create' ? <LoaderCircle size={16} className="spin" /> : <Plus size={16} />}
+              创建
+            </button>
+          </div>
+        </form>
+
+        <form className="group-form" onSubmit={join}>
+          <span className="field-label">加入已有小团体</span>
+          <div className="group-form-row">
+            <input
+              value={code}
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              placeholder="输入 6 位团体 ID"
+              maxLength={8}
+              autoComplete="off"
+              className="group-code-input"
+            />
+            <button type="submit" className="secondary-button compact" disabled={busy === 'join'}>
+              {busy === 'join' ? <LoaderCircle size={16} className="spin" /> : <LogIn size={16} />}
+              加入
+            </button>
+          </div>
+        </form>
+
+        {error && <p className="form-error" role="alert">{error}</p>}
+
+        <div className="group-list-head">
+          <span className="field-label">我的小团体</span>
+          <span>{groups.length}</span>
+        </div>
+
+        {groups.length === 0 ? (
+          <p className="group-empty">还没有加入任何小团体。创建一个，或者向朋友要一个 ID。</p>
+        ) : (
+          <div className="group-list">
+            {groups.map((group) => (
+              <article className="group-card" key={group.id}>
+                <span className="group-card-icon"><UsersRound size={17} /></span>
+                <div className="group-card-main">
+                  <strong>{group.name}</strong>
+                  <span>
+                    {group.memberCount} 位成员
+                    {group.role === 'owner' ? ' · 我创建的' : ''}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="group-code"
+                  onClick={() => copyCode(group.id)}
+                  title="复制团体 ID"
+                >
+                  {copied === group.id ? <Check size={13} /> : <Copy size={13} />}
+                  {group.id}
+                </button>
+              </article>
+            ))}
+          </div>
+        )}
+
+        <p className="group-footnote">
+          共享方式：编辑任意标记，在「共享给小团体」里勾选。小团体成员点开地点，就能看到对应的标记和备忘录。
+        </p>
+      </div>
+    </section>
+  );
+}

@@ -1,12 +1,12 @@
 # 可选的独立入口：wheretoeat.tmword.xyz
-# DNS 先加一条 A 记录：wheretoeat -> 106.15.0.124
+# DNS 先加一条 A 记录：wheretoeat -> 你的服务器IP
 # 然后把本文件内容合并到 /etc/caddy/Caddyfile，reload Caddy。
 # 根路径 / 会重写到 /eatmap/，地址栏保持 https://wheretoeat.tmword.xyz/
 wheretoeat.tmword.xyz {
 	encode zstd gzip
 
 	header {
-		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.autonavi.com https://*.is.autonavi.com; connect-src 'self' https://*.autonavi.com https://*.is.autonavi.com ws: wss:; font-src 'self' data:; worker-src 'self' blob:;"
+		Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.autonavi.com https://*.is.autonavi.com https://a.tile.openstreetmap.fr; connect-src 'self' https://*.autonavi.com https://*.is.autonavi.com https://a.tile.openstreetmap.fr ws: wss:; font-src 'self' data:; worker-src 'self' blob:;"
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"

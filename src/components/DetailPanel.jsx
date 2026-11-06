@@ -9,6 +9,7 @@ import {
   Pencil,
   Sparkles,
   UserRound,
+  UsersRound,
   X,
 } from 'lucide-react';
 import { formatDate, initialOf, relativeDate } from '../lib/format.js';
@@ -28,6 +29,32 @@ function ReviewCard({ review, isMine }) {
           </time>
         </header>
         <p>{review.memo || '只留下了足迹，没有写文字。'}</p>
+      </div>
+    </article>
+  );
+}
+
+function GroupShareCard({ share }) {
+  const visited = share.status === 'visited';
+  return (
+    <article className="group-share-card">
+      <div className="review-avatar">{initialOf(share.username)}</div>
+      <div className="review-main">
+        <header>
+          <strong>{share.username}</strong>
+          <span className={`group-status ${visited ? 'visited' : 'want'}`}>
+            {visited ? '已玩' : '待玩'}
+          </span>
+          <time dateTime={share.updatedAt} title={formatDate(share.updatedAt)}>
+            {relativeDate(share.updatedAt)}
+          </time>
+        </header>
+        {share.groupNames?.length > 0 && (
+          <span className="group-share-names">
+            <UsersRound size={11} /> {share.groupNames.join(' · ')}
+          </span>
+        )}
+        <p>{share.memo || '只留下了足迹，没有写文字。'}</p>
       </div>
     </article>
   );
@@ -105,7 +132,7 @@ export default function DetailPanel({
     );
   }
 
-  const { place, mine, reviews } = detail;
+  const { place, mine, reviews, groupShares = [] } = detail;
   const isVisited = mine?.status === 'visited';
   const isPublic = Boolean(mine?.isPublic);
 
@@ -141,12 +168,26 @@ export default function DetailPanel({
           {mine && isVisited && (
             <span className={`chip ${isPublic ? 'chip-public' : 'chip-muted'}`}>
               {isPublic ? <Sparkles size={13} /> : <UserRound size={13} />}
-              {isPublic ? '已公开为评价' : '仅自己可见'}
+              {isPublic
+                ? '已公开为评价'
+                : mine.groupIds?.length
+                  ? '自己和小团体可见'
+                  : '仅自己可见'}
+            </span>
+          )}
+          {mine?.groupIds?.length > 0 && (
+            <span className="chip chip-group">
+              <UsersRound size={13} /> 共享给 {mine.groupIds.length} 个小团体
             </span>
           )}
           {reviews.length > 0 && (
             <span className="chip chip-review">
               <Sparkles size={13} /> {reviews.length} 条公开评价
+            </span>
+          )}
+          {groupShares.length > 0 && (
+            <span className="chip chip-group">
+              <UsersRound size={13} /> {groupShares.length} 条小团体共享
             </span>
           )}
         </div>
@@ -188,6 +229,29 @@ export default function DetailPanel({
               <p className="memo-empty">还没有写备忘录。点「编辑」记下想吃的、吃过的。</p>
             )}
             <span className="memo-date">更新于 {formatDate(mine.updatedAt)}</span>
+            {mine.groups?.length > 0 && (
+              <div className="memo-groups">
+                <UsersRound size={13} />
+                <span>共享给：{mine.groups.map((group) => group.name).join('、')}</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {groupShares.length > 0 && (
+          <section className="reviews-block group-shares-block">
+            <header className="section-head">
+              <h3>
+                小团体共享
+                <span>{groupShares.length}</span>
+              </h3>
+              <span className="section-hint">只有成员能看到</span>
+            </header>
+            <div className="review-list">
+              {groupShares.map((share) => (
+                <GroupShareCard key={share.id} share={share} />
+              ))}
+            </div>
           </section>
         )}
 
@@ -203,6 +267,7 @@ export default function DetailPanel({
             <p className="reviews-empty">
               还没有人公开评价这里。
               {mine && isVisited && !isPublic && ' 你可以在编辑里把自己的「已玩」公开。'}
+              {!mine && groupShares.length > 0 && ' 公开评价只有地点公开后才会对所有人生效。'}
             </p>
           ) : (
             <div className="review-list">

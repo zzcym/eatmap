@@ -50,6 +50,9 @@ export const api = {
     request('/login', { method: 'POST', ...jsonBody({ username, password }) }),
   logout: () => request('/logout', { method: 'POST' }),
   markers: (scope) => request(`/markers?scope=${encodeURIComponent(scope)}`),
+  groups: () => request('/groups'),
+  createGroup: (name) => request('/groups', { method: 'POST', ...jsonBody({ name }) }),
+  joinGroup: (id) => request('/groups/join', { method: 'POST', ...jsonBody({ id }) }),
   place: (key) => request(`/places/${encodeURIComponent(key)}`),
   saveMarker: (payload) => request('/markers', { method: 'POST', ...jsonBody(payload) }),
   updateMarker: (id, payload) =>

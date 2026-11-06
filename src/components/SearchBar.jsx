@@ -21,7 +21,7 @@ function readRecent() {
   }
 }
 
-export default function SearchBar({ onSelect, disabled = false, getViewport }) {
+export default function SearchBar({ onSelect, disabled = false, getViewport, baseProvider = 'amap' }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState([]);
   const [open, setOpen] = useState(false);
@@ -242,8 +242,15 @@ export default function SearchBar({ onSelect, disabled = false, getViewport }) {
           ))}
           {trimmed && visibleItems.length > 0 && (
             <div className="search-provider">
-              POI：{provider.startsWith('amap') ? '高德地图官方' : provider.startsWith('baidu') ? '百度地图' : 'OpenStreetMap'}
-              {' · '}底图：© 高德地图
+              POI：
+              {provider.startsWith('amap')
+                ? '高德地图官方'
+                : provider === 'photon+baidu'
+                  ? 'OpenStreetMap + 百度'
+                  : provider.startsWith('baidu')
+                    ? '百度地图'
+                    : 'OpenStreetMap'}
+              {' · '}底图：{baseProvider === 'osm' ? '© OpenStreetMap' : '© 高德地图'}
             </div>
           )}
         </div>

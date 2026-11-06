@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { LoaderCircle } from 'lucide-react';
 import { Map as MapLibreMap, setWorkerUrl } from 'maplibre-gl';
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
 import { feature } from 'topojson-client';
@@ -18,6 +19,7 @@ const ROAD_TILES = [1, 2, 3, 4].map(
   (n) =>
     `https://webrd0${n}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}`
 );
+const OSM_TILES = ['https://a.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png'];
 
 const MAP_STYLE = {
   version: 8,
@@ -35,6 +37,13 @@ const MAP_STYLE = {
       tileSize: 256,
       maxzoom: 18,
       attribution: '© 高德地图',
+    },
+    osm: {
+      type: 'raster',
+      tiles: OSM_TILES,
+      tileSize: 256,
+      maxzoom: 19,
+      attribution: '© OpenStreetMap contributors',
     },
     countries: {
       type: 'geojson',
@@ -88,8 +97,48 @@ const MAP_STYLE = {
         'raster-fade-duration': 0,
       },
     },
+    {
+      id: 'osm',
+      type: 'raster',
+      source: 'osm',
+      paint: {
+        'raster-opacity': 0,
+        'raster-fade-duration': 0,
+      },
+    },
   ],
 };
+
+const CHINA = COUNTRIES.features.find((item) => item.properties?.name === 'China');
+
+function pointInRing(lng, lat, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i, i += 1) {
+    const [xi, yi] = ring[i];
+    const [xj, yj] = ring[j];
+    const intersects =
+      yi > lat !== yj > lat &&
+      lng < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-12) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+function pointInPolygon(lng, lat, polygon) {
+  if (!pointInRing(lng, lat, polygon[0])) return false;
+  for (let i = 1; i < polygon.length; i += 1) {
+    if (pointInRing(lng, lat, polygon[i])) return false;
+  }
+  return true;
+}
+
+function isInChina(lat, lng) {
+  if (!CHINA) return lat >= 18 && lat <= 54 && lng >= 73 && lng <= 135;
+  const geometry = CHINA.geometry;
+  const polygons =
+    geometry.type === 'MultiPolygon' ? geometry.coordinates : [geometry.coordinates];
+  return polygons.some((polygon) => pointInPolygon(lng, lat, polygon));
+}
 
 export default function MapView({
   markers = [],
@@ -99,6 +148,7 @@ export default function MapView({
   onMarkerSelect,
   onMapClick,
   onReady,
+  onBaseChange,
 }) {
   const containerRef = useRef(null);
   const shellRef = useRef(null);
@@ -106,8 +156,10 @@ export default function MapView({
   const handlersRef = useRef({});
   const [map, setMap] = useState(null);
   const [ready, setReady] = useState(false);
+  const [base, setBase] = useState('amap');
+  const [osmReady, setOsmReady] = useState(true);
 
-  handlersRef.current = { onMapClick };
+  handlersRef.current = { onMapClick, onBaseChange };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -131,10 +183,51 @@ export default function MapView({
     if (import.meta.env.DEV) window.__eatmapMap = mapInstance;
 
     const shell = shellRef.current;
+    let lastBase = '';
+    let projection = 'globe';
+    let osmTimer = 0;
+    let osmSince = 0;
     const updateMode = () => {
-      const street = mapInstance.getZoom() >= 6.4;
+      const zoom = mapInstance.getZoom();
+      const street = zoom >= 6.4;
+      const nextProjection = street ? 'mercator' : 'globe';
+      if (nextProjection !== projection) {
+        projection = nextProjection;
+        try {
+          mapInstance.setProjection({ type: nextProjection });
+          mapInstance.triggerRepaint();
+        } catch {}
+      }
+      const center = mapInstance.getCenter();
+      const world = fromMapLngLat(center.lng, center.lat);
+      const foreign = street && !isInChina(world.lat, world.lng);
       shell?.classList.toggle('street-mode', street);
       shell?.classList.toggle('globe-mode', !street);
+      shell?.classList.toggle('foreign-mode', foreign);
+      const roadOpacity = foreign ? 0 : ['step', ['zoom'], 0, 6.4, 1];
+      const osmOpacity = foreign ? 1 : 0;
+      const satelliteOpacity = foreign ? 0.6 : ['step', ['zoom'], 1, 6.4, 0];
+      try {
+        mapInstance.setPaintProperty('satellite', 'raster-opacity', satelliteOpacity);
+        mapInstance.setPaintProperty('road', 'raster-opacity', roadOpacity);
+        mapInstance.setPaintProperty('osm', 'raster-opacity', osmOpacity);
+      } catch {}
+      const nextBase = foreign ? 'osm' : 'amap';
+      if (nextBase !== lastBase) {
+        lastBase = nextBase;
+        setBase(nextBase);
+        if (nextBase === 'osm') {
+          setOsmReady(false);
+          osmSince = Date.now();
+          clearTimeout(osmTimer);
+          osmTimer = setTimeout(() => setOsmReady(true), 10000);
+        } else {
+          setOsmReady(true);
+          clearTimeout(osmTimer);
+        }
+        handlersRef.current.onBaseChange?.(nextBase);
+        mapInstance.triggerRepaint();
+      }
     };
 
     const onLoad = () => {
@@ -159,9 +252,20 @@ export default function MapView({
       console.warn('[map]', message);
     };
 
+    const onIdle = () => {
+      try {
+        if (osmSince && Date.now() - osmSince < 700) return;
+        if (mapInstance.areTilesLoaded()) {
+          setOsmReady(true);
+          clearTimeout(osmTimer);
+        }
+      } catch {}
+    };
     mapInstance.on('load', onLoad);
+    mapInstance.on('idle', onIdle);
     mapInstance.on('click', onClick);
     mapInstance.on('zoom', updateMode);
+    mapInstance.on('move', updateMode);
     mapInstance.on('error', onError);
 
     const resizeObserver = new ResizeObserver(() => {
@@ -173,9 +277,12 @@ export default function MapView({
 
     return () => {
       resizeObserver.disconnect();
+      clearTimeout(osmTimer);
       mapInstance.off('load', onLoad);
+      mapInstance.off('idle', onIdle);
       mapInstance.off('click', onClick);
       mapInstance.off('zoom', updateMode);
+      mapInstance.off('move', updateMode);
       mapInstance.off('error', onError);
       onReady?.(null);
       setMap(null);
@@ -190,6 +297,12 @@ export default function MapView({
   return (
     <div className="map-shell globe-mode" ref={shellRef}>
       <div className="map-canvas" ref={containerRef} />
+      {base === 'osm' && !osmReady && (
+        <div className="map-loading" aria-live="polite">
+          <LoaderCircle size={18} className="spin" />
+          正在加载 OpenStreetMap…
+        </div>
+      )}
       <MapMarkers
         map={map}
         ready={ready}

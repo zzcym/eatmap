@@ -1,4 +1,4 @@
-import { Globe2, UserRound } from 'lucide-react';
+import { Globe2, UserRound, UsersRound } from 'lucide-react';
 
 export default function ScopeSwitch({ scope, onChange }) {
   return (
@@ -11,7 +11,17 @@ export default function ScopeSwitch({ scope, onChange }) {
         title="只显示我自己的标记"
       >
         <UserRound size={15} />
-        <span>我的足迹</span>
+        <span>我的</span>
+      </button>
+      <button
+        type="button"
+        className={scope === 'group' ? 'active' : ''}
+        aria-pressed={scope === 'group'}
+        onClick={() => onChange('group')}
+        title="显示小团体成员共享给我的标记"
+      >
+        <UsersRound size={15} />
+        <span>小团体</span>
       </button>
       <button
         type="button"
@@ -21,7 +31,7 @@ export default function ScopeSwitch({ scope, onChange }) {
         title="显示所有公开的已玩地点"
       >
         <Globe2 size={15} />
-        <span>大家公开</span>
+        <span>大家</span>
       </button>
       <span className={`scope-glider ${scope}`} aria-hidden="true" />
     </div>

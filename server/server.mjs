@@ -72,6 +72,30 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_markers_place ON markers(place_id);
   CREATE INDEX IF NOT EXISTS idx_markers_user ON markers(user_id);
   CREATE INDEX IF NOT EXISTS idx_public_markers ON markers(status, is_public);
+
+  CREATE TABLE IF NOT EXISTS groups (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS group_members (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role TEXT NOT NULL DEFAULT 'member',
+    joined_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_group_members_user ON group_members(user_id);
+
+  CREATE TABLE IF NOT EXISTS marker_groups (
+    marker_id INTEGER NOT NULL REFERENCES markers(id) ON DELETE CASCADE,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    shared_at TEXT NOT NULL,
+    PRIMARY KEY (marker_id, group_id)
+  );
+  CREATE INDEX IF NOT EXISTS idx_marker_groups_group ON marker_groups(group_id);
 `);
 
 const nowIso = () => new Date().toISOString();
@@ -314,9 +338,137 @@ function serialiseMine(row) {
     status: row.status,
     memo: row.memo || '',
     isPublic: Boolean(row.is_public),
+    groupIds: row.group_ids ? String(row.group_ids).split(',').filter(Boolean) : [],
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+const GROUP_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function makeGroupCode() {
+  let out = '';
+  for (let i = 0; i < 6; i += 1) {
+    out += GROUP_ALPHABET[crypto.randomInt(0, GROUP_ALPHABET.length)];
+  }
+  return out;
+}
+
+function normaliseGroupCode(value) {
+  return String(value || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 8);
+}
+
+function serialiseGroup(row) {
+  return {
+    id: row.id,
+    code: row.id,
+    name: row.name,
+    ownerId: row.owner_id,
+    ownerName: row.owner_name || '',
+    role: row.role || 'member',
+    memberCount: Number(row.member_count || 0),
+    joinedAt: row.joined_at || null,
+    createdAt: row.created_at,
+  };
+}
+
+function groupsForUser(userId) {
+  return db
+    .prepare(
+      `SELECT g.id, g.name, g.owner_id, g.created_at, gm.role, gm.joined_at,
+              u.username AS owner_name,
+              (SELECT COUNT(*) FROM group_members x WHERE x.group_id = g.id) AS member_count
+       FROM groups g
+       JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ?
+       JOIN users u ON u.id = g.owner_id
+       ORDER BY gm.joined_at DESC`
+    )
+    .all(userId)
+    .map(serialiseGroup);
+}
+
+function groupById(groupId, userId) {
+  return db
+    .prepare(
+      `SELECT g.id, g.name, g.owner_id, g.created_at, gm.role, gm.joined_at,
+              u.username AS owner_name,
+              (SELECT COUNT(*) FROM group_members x WHERE x.group_id = g.id) AS member_count
+       FROM groups g
+       JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ?
+       JOIN users u ON u.id = g.owner_id
+       WHERE g.id = ?`
+    )
+    .get(userId, groupId);
+}
+
+function allowedGroupIds(userId, input) {
+  if (!Array.isArray(input)) return null;
+  const requested = [...new Set(input.map(normaliseGroupCode).filter(Boolean))].slice(0, 50);
+  if (!requested.length) return [];
+  const placeholders = requested.map(() => '?').join(',');
+  const rows = db
+    .prepare(
+      `SELECT group_id FROM group_members WHERE user_id = ? AND group_id IN (${placeholders})`
+    )
+    .all(userId, ...requested);
+  return rows.map((row) => row.group_id);
+}
+
+function markerGroupRows(markerId) {
+  return db
+    .prepare(
+      `SELECT mg.group_id AS id, g.name
+       FROM marker_groups mg JOIN groups g ON g.id = mg.group_id
+       WHERE mg.marker_id = ?
+       ORDER BY g.name`
+    )
+    .all(markerId);
+}
+
+function replaceMarkerGroups(markerId, groupIds) {
+  db.prepare('DELETE FROM marker_groups WHERE marker_id = ?').run(markerId);
+  if (!groupIds?.length) return;
+  const timestamp = nowIso();
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO marker_groups (marker_id, group_id, shared_at) VALUES (?, ?, ?)'
+  );
+  for (const groupId of groupIds) insert.run(markerId, groupId, timestamp);
+}
+
+function groupSharesForPlace(placeId, userId, excludeMarkerId = 0) {
+  return db
+    .prepare(
+      `SELECT m.id, m.status, m.memo, m.updated_at, u.username,
+              (SELECT GROUP_CONCAT(g.name, '、')
+                 FROM marker_groups mg2
+                 JOIN groups g ON g.id = mg2.group_id
+                 JOIN group_members gm2 ON gm2.group_id = g.id AND gm2.user_id = ?
+                WHERE mg2.marker_id = m.id) AS group_names
+       FROM markers m
+       JOIN users u ON u.id = m.user_id
+       WHERE m.place_id = ?
+         AND m.id != ?
+         AND m.is_public = 0
+         AND EXISTS (
+           SELECT 1
+           FROM marker_groups mg
+           JOIN group_members gm ON gm.group_id = mg.group_id AND gm.user_id = ?
+           WHERE mg.marker_id = m.id
+         )
+       ORDER BY m.updated_at DESC`
+    )
+    .all(userId, placeId, excludeMarkerId, userId)
+    .map((row) => ({
+      id: row.id,
+      username: row.username,
+      status: row.status,
+      memo: row.memo || '',
+      updatedAt: row.updated_at,
+      groupNames: row.group_names ? String(row.group_names).split('、').filter(Boolean) : [],
+    }));
 }
 
 function publicSummary() {
@@ -334,7 +486,18 @@ function publicSummary() {
 // ---------------------------------------------------------------------------
 
 const searchCache = new Map();
+const photonCache = new Map();
 const SEARCH_TTL = 10 * 60 * 1000;
+let photonNextAt = 0;
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function photonSlot() {
+  const now = Date.now();
+  const wait = Math.max(0, photonNextAt - now);
+  photonNextAt = Math.max(now, photonNextAt) + 700;
+  if (wait > 0) await sleep(wait);
+}
 
 function kindFor(osmKey, osmValue, type) {
   const food = new Set([
@@ -414,7 +577,8 @@ function photonFeature(feature) {
   };
 }
 
-async function photonFetch(url) {
+async function photonFetch(url, attempt = 0) {
+  await photonSlot();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
@@ -425,7 +589,14 @@ async function photonFetch(url) {
       },
       signal: controller.signal,
     });
-    if (!response.ok) throw new Error(`Photon HTTP ${response.status}`);
+    if (!response.ok) {
+      if ([429, 500, 502, 503, 504].includes(response.status) && attempt < 2) {
+        clearTimeout(timer);
+        await sleep(900 * (attempt + 1));
+        return photonFetch(url, attempt + 1);
+      }
+      throw new Error(`Photon HTTP ${response.status}`);
+    }
     return await response.json();
   } finally {
     clearTimeout(timer);
@@ -454,6 +625,123 @@ function localSearch(userId, query) {
 
 function hasCJK(value) {
   return /[\u3400-\u9FFF\uF900-\uFAFF]/.test(String(value || ''));
+}
+
+const FOREIGN_PLACES = {
+  '美国': 'United States', '英国': 'United Kingdom', '法国': 'France', '德国': 'Germany',
+  '意大利': 'Italy', '西班牙': 'Spain', '葡萄牙': 'Portugal', '荷兰': 'Netherlands',
+  '比利时': 'Belgium', '瑞士': 'Switzerland', '奥地利': 'Austria', '希腊': 'Greece',
+  '瑞典': 'Sweden', '挪威': 'Norway', '丹麦': 'Denmark', '芬兰': 'Finland',
+  '冰岛': 'Iceland', '爱尔兰': 'Ireland', '波兰': 'Poland', '捷克': 'Czechia',
+  '匈牙利': 'Hungary', '土耳其': 'Turkey', '俄罗斯': 'Russia', '乌克兰': 'Ukraine',
+  '埃及': 'Egypt', '摩洛哥': 'Morocco', '南非': 'South Africa', '阿联酋': 'United Arab Emirates',
+  '沙特阿拉伯': 'Saudi Arabia', '以色列': 'Israel', '印度': 'India', '泰国': 'Thailand',
+  '越南': 'Vietnam', '柬埔寨': 'Cambodia', '老挝': 'Laos', '缅甸': 'Myanmar',
+  '马来西亚': 'Malaysia', '新加坡': 'Singapore', '印度尼西亚': 'Indonesia', '菲律宾': 'Philippines',
+  '日本': 'Japan', '韩国': 'South Korea', '朝鲜': 'North Korea', '澳大利亚': 'Australia',
+  '新西兰': 'New Zealand', '加拿大': 'Canada', '墨西哥': 'Mexico', '巴西': 'Brazil',
+  '阿根廷': 'Argentina', '智利': 'Chile', '秘鲁': 'Peru', '古巴': 'Cuba',
+  '夏威夷': 'Hawaii', '欧洲': 'Europe', '亚洲': 'Asia', '非洲': 'Africa',
+  '北美洲': 'North America', '南美洲': 'South America', '大洋洲': 'Oceania',
+  '巴黎': 'Paris', '伦敦': 'London', '纽约': 'New York', '东京': 'Tokyo',
+  '大阪': 'Osaka', '京都': 'Kyoto', '奈良': 'Nara', '札幌': 'Sapporo',
+  '福冈': 'Fukuoka', '冲绳': 'Okinawa', '首尔': 'Seoul', '釜山': 'Busan',
+  '济州岛': 'Jeju', '曼谷': 'Bangkok', '清迈': 'Chiang Mai', '普吉': 'Phuket',
+  '巴厘岛': 'Bali', '雅加达': 'Jakarta', '吉隆坡': 'Kuala Lumpur', '马尼拉': 'Manila',
+  '河内': 'Hanoi', '胡志明市': 'Ho Chi Minh City', '悉尼': 'Sydney', '墨尔本': 'Melbourne',
+  '布里斯班': 'Brisbane', '珀斯': 'Perth', '奥克兰': 'Auckland', '洛杉矶': 'Los Angeles',
+  '旧金山': 'San Francisco', '芝加哥': 'Chicago', '波士顿': 'Boston', '西雅图': 'Seattle',
+  '华盛顿': 'Washington', '拉斯维加斯': 'Las Vegas', '迈阿密': 'Miami', '温哥华': 'Vancouver',
+  '多伦多': 'Toronto', '蒙特利尔': 'Montreal', '墨西哥城': 'Mexico City', '里约热内卢': 'Rio de Janeiro',
+  '圣保罗': 'Sao Paulo', '布宜诺斯艾利斯': 'Buenos Aires', '柏林': 'Berlin', '慕尼黑': 'Munich',
+  '法兰克福': 'Frankfurt', '罗马': 'Rome', '米兰': 'Milan', '威尼斯': 'Venice',
+  '佛罗伦萨': 'Florence', '巴塞罗那': 'Barcelona', '马德里': 'Madrid', '里斯本': 'Lisbon',
+  '阿姆斯特丹': 'Amsterdam', '布鲁塞尔': 'Brussels', '苏黎世': 'Zurich', '维也纳': 'Vienna',
+  '雅典': 'Athens', '伊斯坦布尔': 'Istanbul', '莫斯科': 'Moscow', '圣彼得堡': 'St. Petersburg',
+  '迪拜': 'Dubai', '阿布扎比': 'Abu Dhabi', '开罗': 'Cairo', '开普敦': 'Cape Town',
+  '孟买': 'Mumbai', '新德里': 'New Delhi', '加德满都': 'Kathmandu',
+};
+
+const FOREIGN_LANDMARKS = {
+  '埃菲尔铁塔': 'Eiffel Tower Paris', '巴黎铁塔': 'Eiffel Tower Paris', '凯旋门': 'Arc de Triomphe Paris',
+  '卢浮宫': 'Louvre Paris', '巴黎圣母院': 'Notre-Dame Paris', '凡尔赛宫': 'Versailles Paris',
+  '大本钟': 'Big Ben London', '伦敦眼': 'London Eye London', '伦敦塔桥': 'Tower Bridge London',
+  '大英博物馆': 'British Museum London', '白金汉宫': 'Buckingham Palace London',
+  '自由女神像': 'Statue of Liberty New York', '时代广场': 'Times Square New York', '纽约时代广场': 'Times Square New York',
+  '中央公园': 'Central Park New York', '帝国大厦': 'Empire State Building New York', '布鲁克林大桥': 'Brooklyn Bridge New York',
+  '东京塔': 'Tokyo Tower Tokyo', '东京晴空塔': 'Tokyo Skytree Tokyo', '浅草寺': 'Senso-ji Tokyo',
+  '明治神宫': 'Meiji Shrine Tokyo', '涩谷': 'Shibuya Tokyo', '新宿': 'Shinjuku Tokyo', '银座': 'Ginza Tokyo',
+  '富士山': 'Mount Fuji Japan', '大阪城': 'Osaka Castle Osaka', '首尔塔': 'N Seoul Tower Seoul',
+  '景福宫': 'Gyeongbokgung Seoul', '悉尼歌剧院': 'Sydney Opera House Sydney',
+  '悉尼海港大桥': 'Sydney Harbour Bridge Sydney', '大堡礁': 'Great Barrier Reef Australia',
+  '十二门徒': 'Twelve Apostles Australia', '圣家堂': 'Sagrada Familia Barcelona', '斗兽场': 'Colosseum Rome',
+  '比萨斜塔': 'Leaning Tower of Pisa', '圣马可广场': 'St. Mark\'s Square Venice',
+  '金字塔': 'Pyramids Giza', '泰姬陵': 'Taj Mahal Agra', '吴哥窟': 'Angkor Wat Siem Reap',
+  '鱼尾狮': 'Merlion Singapore', '滨海湾金沙': 'Marina Bay Sands Singapore', '双子塔': 'Petronas Towers Kuala Lumpur',
+  '大皇宫': 'Grand Palace Bangkok',
+};
+
+const FOREIGN_LATIN_TERMS = new Set([
+  ...Object.values(FOREIGN_PLACES).map((value) => value.toLowerCase()),
+  ...Object.values(FOREIGN_LANDMARKS).map((value) => value.toLowerCase()),
+  'eiffel', 'louvre', 'versailles', 'arc de triomphe', 'notre dame',
+  'times square', 'central park', 'statue of liberty', 'brooklyn bridge',
+  'big ben', 'tower bridge', 'london eye', 'british museum',
+  'tokyo tower', 'tokyo skytree', 'shibuya', 'shinjuku', 'ginza', 'mount fuji',
+  'sydney opera house', 'great barrier reef', 'sagrada familia', 'colosseum',
+  'taj mahal', 'angkor wat', 'marina bay sands', 'petronas towers',
+  'usa', 'u.s.a', 'uk', 'nyc', 'sf', 'la',
+]);
+
+const FOREIGN_QUERY_ENRICH = {
+  'uk': 'United Kingdom',
+  'us': 'United States',
+  'usa': 'United States',
+  'uae': 'United Arab Emirates',
+  'nyc': 'New York',
+  'sf': 'San Francisco',
+  'la': 'Los Angeles',
+  'eiffel tower': 'Eiffel Tower Paris',
+  'tokyo tower': 'Tokyo Tower Tokyo',
+  'shibuya': 'Shibuya Tokyo',
+  'shinjuku': 'Shinjuku Tokyo',
+  'times square': 'Times Square New York',
+  'london eye': 'London Eye London',
+  'sydney opera house': 'Sydney Opera House Sydney',
+  'statue of liberty': 'Statue of Liberty New York',
+  'central park': 'Central Park New York',
+  'new york': 'New York',
+  'paris': 'Paris',
+  'london': 'London',
+  'tokyo': 'Tokyo',
+  'kyoto': 'Kyoto',
+  'osaka': 'Osaka',
+  'seoul': 'Seoul',
+  'singapore': 'Singapore',
+  'bangkok': 'Bangkok',
+  'sydney': 'Sydney',
+  'melbourne': 'Melbourne',
+};
+
+function foreignIntent(query) {
+  const raw = cleanText(query, 120);
+  if (!raw) return { foreign: false, translated: raw };
+  const q = raw.replace(/^(去|到|在|想去|想去看)\s*/, '').trim();
+  if (FOREIGN_PLACES[q]) return { foreign: true, translated: FOREIGN_PLACES[q] };
+  const landmarkKeys = Object.keys(FOREIGN_LANDMARKS).sort((a, b) => b.length - a.length);
+  for (const key of landmarkKeys) {
+    if (q.includes(key)) return { foreign: true, translated: FOREIGN_LANDMARKS[key] };
+  }
+  const lower = q.toLowerCase();
+  if (FOREIGN_QUERY_ENRICH[lower]) {
+    return { foreign: true, translated: FOREIGN_QUERY_ENRICH[lower] };
+  }
+  for (const term of FOREIGN_LATIN_TERMS) {
+    if (term.length >= 3 && lower.includes(term)) {
+      return { foreign: true, translated: raw };
+    }
+  }
+  return { foreign: false, translated: raw };
 }
 
 function stripTags(value) {
@@ -490,22 +778,28 @@ function baiduZoom(item, category) {
 }
 
 function baiduFeature(item) {
-  if (!item || item.name === undefined) return null;
+  if (!item) return null;
   const geo = String(item.geo || '');
   const match = geo.match(/\|(-?[\d.]+),(-?[\d.]+)/);
-  if (!match) return null;
-  const x = Number(match[1]);
-  const y = Number(match[2]);
+  let x = match ? Number(match[1]) : NaN;
+  let y = match ? Number(match[2]) : NaN;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    x = Number(item.x);
+    y = Number(item.y);
+  }
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   const { lat, lng } = bd09mcToWgs84(x, y);
   if (!validLatLng(lat, lng)) return null;
-  const name = cleanText(stripTags(item.name), 120);
+  const rawName = item.name ?? item.cname ?? item.multi_name ?? item.std_tag;
+  const name = cleanText(stripTags(rawName), 120);
   if (!name) return null;
-  const addr = cleanText(stripTags(item.addr), 300);
+  const addr = cleanText(stripTags(item.addr ?? item.area_name ?? ''), 300);
   const address = addr && addr !== 'None'
     ? addr
     : cleanText([item.city_name, item.area_name].filter(Boolean).join(' '), 300);
-  let category = baiduCategory(`${item.std_tag || ''} ${item.di_tag || ''}`);
+  let category = baiduCategory(
+    `${item.std_tag || ''} ${item.di_tag || ''} ${item.cname || ''} ${item.multi_name || ''}`
+  );
   if (
     category === 'other' &&
     !address &&
@@ -513,7 +807,7 @@ function baiduFeature(item) {
   ) {
     category = 'place';
   }
-  const uid = String(item.uid || '').replace(/[^A-Za-z0-9_]/g, '');
+  const uid = String(item.uid || item.primary_uid || '').replace(/[^A-Za-z0-9_]/g, '');
   return {
     key: uid ? `baidu:${uid}` : null,
     name,
@@ -579,7 +873,12 @@ async function baiduSearch(query, near, zoom, { forceBbox = false, noBbox = fals
     if (!response.ok) throw new Error(`Baidu HTTP ${response.status}`);
     const data = await response.json();
     const seen = new Set();
-    return (data.content || [])
+    const raw = Array.isArray(data.content)
+      ? data.content
+      : data.content
+        ? [data.content]
+        : [];
+    return raw
       .map(baiduFeature)
       .filter((item) => {
         if (!item) return false;
@@ -740,12 +1039,15 @@ async function amapSearch(query, near, zoom) {
 }
 
 async function photonSearch(query) {
+  const cacheKey = String(query || '').trim().toLowerCase();
+  const cached = photonCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.value;
   const url = new URL('https://photon.komoot.io/api/');
   url.searchParams.set('q', query);
   url.searchParams.set('limit', '8');
   const data = await photonFetch(url);
   const seen = new Set();
-  return (data.features || [])
+  const results = (data.features || [])
     .map(photonFeature)
     .filter((item) => {
       if (!item) return false;
@@ -754,6 +1056,12 @@ async function photonSearch(query) {
       seen.add(dedupe);
       return true;
     });
+  photonCache.set(cacheKey, { value: results, expires: Date.now() + SEARCH_TTL });
+  if (photonCache.size > 200) {
+    const oldest = photonCache.keys().next().value;
+    photonCache.delete(oldest);
+  }
+  return results;
 }
 
 async function searchPlaces(userId, query, near = null, zoom = null) {
@@ -765,63 +1073,95 @@ async function searchPlaces(userId, query, near = null, zoom = null) {
     Number.isFinite(zoom) ? Math.round(zoom) : ''
   }`;
   let remote = null;
+  const intent = foreignIntent(q);
   const cached = searchCache.get(cacheKey);
   if (cached && cached.expires > Date.now()) {
     remote = cached.value;
   } else {
-    const photonPromise = photonSearch(q)
+    const photonQuery = intent.foreign ? intent.translated : q;
+    const photonPromise = photonSearch(photonQuery)
       .then((results) => ({ ok: true, results }))
       .catch((error) => {
         console.error('[search:photon]', error.message || error);
         return { ok: false, results: [] };
       });
 
-    let amapResult = { results: [], error: false, skipped: false };
-    let amapFailed = false;
-    if (AMAP_KEY) {
-      try {
-        amapResult = await amapSearch(q, near, zoom);
-      } catch (error) {
-        amapFailed = true;
-        console.error('[search:amap]', error.message || error);
-      }
-    }
-
-    let baiduResults = [];
-    let baiduFailed = false;
-    if (amapResult.results.length === 0 && useBaidu) {
-      try {
-        baiduResults = await baiduSearch(q, near, zoom);
-      } catch (error) {
-        baiduFailed = true;
-        console.error('[search:baidu]', error.message || error);
-      }
-      if (baiduResults.length === 0 && near && Number(zoom) >= 8) {
+    if (intent.foreign) {
+      let baiduResults = [];
+      let baiduFailed = false;
+      if (useBaidu) {
         try {
           baiduResults = await baiduSearch(q, near, zoom, { noBbox: true });
         } catch (error) {
-          console.error('[search:baidu-global]', error.message || error);
+          baiduFailed = true;
+          console.error('[search:baidu-foreign]', error.message || error);
         }
       }
-    }
+      const photon = await photonPromise;
+      const isForeign = (item) => !inChina(item.lat, item.lng);
+      const baiduForeign = baiduResults.filter(isForeign);
+      const photonForeign = photon.results.filter(isForeign);
+      const primary = photonForeign.length ? 'photon' : 'baidu';
+      remote = {
+        amap: [],
+        baidu: baiduForeign,
+        photon: photonForeign,
+        primary,
+        foreign: true,
+        failed:
+          baiduForeign.length === 0 &&
+          photonForeign.length === 0 &&
+          (baiduFailed || !photon.ok),
+      };
+    } else {
+      let amapResult = { results: [], error: false, skipped: false };
+      let amapFailed = false;
+      if (AMAP_KEY) {
+        try {
+          amapResult = await amapSearch(q, near, zoom);
+        } catch (error) {
+          amapFailed = true;
+          console.error('[search:amap]', error.message || error);
+        }
+      }
 
-    const photon = await photonPromise;
-    const primary = amapResult.results.length
-      ? 'amap'
-      : baiduResults.length
-        ? 'baidu'
-        : 'photon';
-    remote = {
-      amap: amapResult.results,
-      baidu: baiduResults,
-      photon: photon.results,
-      primary,
-      failed:
-        amapResult.results.length === 0 &&
-        baiduResults.length === 0 &&
-        photon.results.length === 0 &&
-        (amapResult.error || amapFailed || baiduFailed || !photon.ok),
-    };
+      let baiduResults = [];
+      let baiduFailed = false;
+      if (amapResult.results.length === 0 && useBaidu) {
+        try {
+          baiduResults = await baiduSearch(q, near, zoom);
+        } catch (error) {
+          baiduFailed = true;
+          console.error('[search:baidu]', error.message || error);
+        }
+        if (baiduResults.length === 0 && near && Number(zoom) >= 8) {
+          try {
+            baiduResults = await baiduSearch(q, near, zoom, { noBbox: true });
+          } catch (error) {
+            console.error('[search:baidu-global]', error.message || error);
+          }
+        }
+      }
+
+      const photon = await photonPromise;
+      const primary = amapResult.results.length
+        ? 'amap'
+        : baiduResults.length
+          ? 'baidu'
+          : 'photon';
+      remote = {
+        amap: amapResult.results,
+        baidu: baiduResults,
+        photon: photon.results,
+        primary,
+        foreign: false,
+        failed:
+          amapResult.results.length === 0 &&
+          baiduResults.length === 0 &&
+          photon.results.length === 0 &&
+          (amapResult.error || amapFailed || baiduFailed || !photon.ok),
+      };
+    }
     searchCache.set(cacheKey, { value: remote, expires: Date.now() + SEARCH_TTL });
     if (searchCache.size > 200) {
       const oldest = searchCache.keys().next().value;
@@ -834,7 +1174,9 @@ async function searchPlaces(userId, query, near = null, zoom = null) {
       ? [...(remote.amap || []), ...(remote.photon || [])]
       : remote.primary === 'baidu'
         ? [...(remote.baidu || []), ...(remote.photon || [])]
-        : [...(remote.photon || [])];
+        : remote.foreign && (remote.baidu || []).length
+          ? [...(remote.photon || []), ...(remote.baidu || [])]
+          : [...(remote.photon || [])];
   const results = [];
   const seenKeys = new Set();
   const seenPlaces = [];
@@ -886,15 +1228,19 @@ async function searchPlaces(userId, query, near = null, zoom = null) {
     if (results.length >= 10) break;
   }
   const warning =
-    remote.failed && local.length === 0
-      ? '在线地点搜索暂时不可用，只能显示已经收藏过的地点。'
-      : null;
+    remote.foreign && results.length === 0
+      ? '没有找到这个国外地点，试试英文名或更完整的名称。'
+      : remote.failed && local.length === 0
+        ? '在线地点搜索暂时不可用，只能显示已经收藏过的地点。'
+        : null;
   const provider =
     remote.primary === 'amap'
       ? 'amap+photon'
       : remote.primary === 'baidu'
         ? 'baidu+photon'
-        : 'photon';
+        : remote.foreign && (remote.baidu || []).length
+          ? 'photon+baidu'
+          : 'photon';
   return { results, warning, provider };
 }
 
@@ -1001,13 +1347,15 @@ async function handleMe(req, res) {
 async function handleMarkers(req, res, url) {
   const user = currentUser(req);
   if (!user) return sendError(res, 401, '请先登录。');
-  const scope = url.searchParams.get('scope') === 'public' ? 'public' : 'mine';
+  const scopeParam = url.searchParams.get('scope');
+  const scope = scopeParam === 'public' ? 'public' : scopeParam === 'group' ? 'group' : 'mine';
 
   if (scope === 'mine') {
     const rows = db
       .prepare(
         `SELECT m.id, m.status, m.memo, m.is_public, m.created_at, m.updated_at,
-                p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category
+                p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+                (SELECT GROUP_CONCAT(group_id) FROM marker_groups WHERE marker_id = m.id) AS group_ids
          FROM markers m JOIN places p ON p.id = m.place_id
          WHERE m.user_id = ?
          ORDER BY m.updated_at DESC`
@@ -1018,6 +1366,63 @@ async function handleMarkers(req, res, url) {
       want: items.filter((m) => m.status === 'want').length,
       visited: items.filter((m) => m.status === 'visited').length,
       publicReviews: items.filter((m) => m.status === 'visited' && m.isPublic).length,
+      groupShares: items.filter((m) => m.groupIds.length > 0).length,
+      places: items.length,
+    };
+    return sendJson(res, 200, { scope, items, summary });
+  }
+
+  if (scope === 'group') {
+    const rows = db
+      .prepare(
+        `SELECT p.place_key, p.name, p.lat, p.lng,
+                COUNT(DISTINCT m.user_id) AS group_count,
+                COUNT(DISTINCT m.id) AS share_count,
+                GROUP_CONCAT(DISTINCT g.name) AS group_names,
+                MAX(m.updated_at) AS last_updated,
+                MAX(CASE WHEN m.status = 'visited' THEN 1 ELSE 0 END) AS has_visited
+         FROM places p
+         JOIN markers m ON m.place_id = p.id
+         JOIN marker_groups mg ON mg.marker_id = m.id
+         JOIN group_members me ON me.group_id = mg.group_id AND me.user_id = ?
+         JOIN groups g ON g.id = mg.group_id
+         GROUP BY p.id
+         ORDER BY last_updated DESC
+         LIMIT 500`
+      )
+      .all(user.id);
+    const mineByKey = new Map(
+      db
+        .prepare(
+          `SELECT p.place_key, m.status, m.is_public
+           FROM markers m JOIN places p ON p.id = m.place_id
+           WHERE m.user_id = ?`
+        )
+        .all(user.id)
+        .map((row) => [row.place_key, row])
+    );
+    const items = rows.map((row) => {
+      const mine = mineByKey.get(row.place_key);
+      return {
+        id: row.place_key,
+        placeKey: row.place_key,
+        name: row.name,
+        lat: row.lat,
+        lng: row.lng,
+        groupCount: Number(row.group_count),
+        shareCount: Number(row.share_count),
+        groupNames: row.group_names ? String(row.group_names).split(',').filter(Boolean) : [],
+        status: Number(row.has_visited) ? 'visited' : 'want',
+        lastUpdated: row.last_updated,
+        myStatus: mine?.status || null,
+        myIsPublic: mine ? Boolean(mine.is_public) : false,
+      };
+    });
+    const summary = {
+      want: 0,
+      visited: items.length,
+      publicReviews: 0,
+      groupShares: items.reduce((sum, item) => sum + item.shareCount, 0),
       places: items.length,
     };
     return sendJson(res, 200, { scope, items, summary });
@@ -1083,7 +1488,8 @@ async function handlePlaceDetail(req, res, key) {
   if (!place) return sendError(res, 404, '这个地点不存在。');
   const mineRow = db
     .prepare(
-      `SELECT m.*, p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category
+      `SELECT m.*, p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+              (SELECT GROUP_CONCAT(group_id) FROM marker_groups WHERE marker_id = m.id) AS group_ids
        FROM markers m JOIN places p ON p.id = m.place_id
        WHERE m.user_id = ? AND m.place_id = ?`
     )
@@ -1102,14 +1508,19 @@ async function handlePlaceDetail(req, res, key) {
       memo: row.memo || '',
       updatedAt: row.updated_at,
     }));
-  if (!mineRow && reviews.length === 0) {
+  const mine = mineRow ? serialiseMine(mineRow) : null;
+  if (mine) mine.groups = markerGroupRows(mine.id);
+  const groupShares = groupSharesForPlace(place.id, user.id, mine?.id || 0);
+  if (!mine && reviews.length === 0 && groupShares.length === 0) {
     return sendError(res, 404, '这个地点不存在，或没有公开信息。');
   }
   sendJson(res, 200, {
     place: serialisePlace(place),
-    mine: mineRow ? serialiseMine(mineRow) : null,
+    mine,
     reviews,
     reviewCount: reviews.length,
+    groupShares,
+    groupShareCount: groupShares.length,
   });
 }
 
@@ -1126,6 +1537,7 @@ async function handleSaveMarker(req, res) {
   const status = body.status === 'visited' ? 'visited' : 'want';
   const memo = cleanText(body.memo, 2000);
   const isPublic = status === 'visited' && Boolean(body.isPublic);
+  const shareGroupIds = allowedGroupIds(user.id, body.groupIds);
   const key = placeKeyFor(input, lat, lng);
   let place = db.prepare('SELECT * FROM places WHERE place_key = ?').get(key);
   if (!place) place = nearByName(name, lat, lng);
@@ -1168,13 +1580,26 @@ async function handleSaveMarker(req, res) {
   const saved = db
     .prepare(
       `SELECT m.id, m.status, m.memo, m.is_public, m.created_at, m.updated_at,
-              p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category
+              p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+              (SELECT GROUP_CONCAT(group_id) FROM marker_groups WHERE marker_id = m.id) AS group_ids
        FROM markers m JOIN places p ON p.id = m.place_id
        WHERE m.user_id = ? AND m.place_id = ?`
     )
     .get(user.id, place.id);
+  if (shareGroupIds !== null) replaceMarkerGroups(saved.id, shareGroupIds);
+  const savedFresh = db
+    .prepare(
+      `SELECT m.id, m.status, m.memo, m.is_public, m.created_at, m.updated_at,
+              p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+              (SELECT GROUP_CONCAT(group_id) FROM marker_groups WHERE marker_id = m.id) AS group_ids
+       FROM markers m JOIN places p ON p.id = m.place_id
+       WHERE m.id = ?`
+    )
+    .get(saved.id);
+  const marker = serialiseMine(savedFresh);
+  marker.groups = markerGroupRows(marker.id);
   sendJson(res, existing ? 200 : 201, {
-    marker: serialiseMine(saved),
+    marker,
     updated: Boolean(existing),
   });
 }
@@ -1187,6 +1612,7 @@ async function handleUpdateMarker(req, res, id) {
   const body = await readJson(req);
   const status = body.status === undefined ? marker.status : body.status === 'visited' ? 'visited' : 'want';
   const memo = body.memo === undefined ? marker.memo : cleanText(body.memo, 2000);
+  const shareGroupIds = allowedGroupIds(user.id, body.groupIds);
   let isPublic = body.isPublic === undefined ? Boolean(marker.is_public) : Boolean(body.isPublic);
   if (status !== 'visited') isPublic = false;
   let rename = null;
@@ -1205,15 +1631,19 @@ async function handleUpdateMarker(req, res, id) {
       marker.place_id
     );
   }
+  if (shareGroupIds !== null) replaceMarkerGroups(marker.id, shareGroupIds);
   const saved = db
     .prepare(
       `SELECT m.id, m.status, m.memo, m.is_public, m.created_at, m.updated_at,
-              p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category
+              p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+              (SELECT GROUP_CONCAT(group_id) FROM marker_groups WHERE marker_id = m.id) AS group_ids
        FROM markers m JOIN places p ON p.id = m.place_id
        WHERE m.id = ?`
     )
     .get(marker.id);
-  sendJson(res, 200, { marker: serialiseMine(saved) });
+  const updated = serialiseMine(saved);
+  updated.groups = markerGroupRows(updated.id);
+  sendJson(res, 200, { marker: updated });
 }
 
 async function handleDeleteMarker(req, res, id) {
@@ -1226,6 +1656,59 @@ async function handleDeleteMarker(req, res, id) {
     'DELETE FROM places WHERE id = ? AND NOT EXISTS (SELECT 1 FROM markers WHERE place_id = ?)'
   ).run(marker.place_id, marker.place_id);
   sendJson(res, 200, { ok: true });
+}
+
+async function handleGroups(req, res) {
+  const user = currentUser(req);
+  if (!user) return sendError(res, 401, '请先登录。');
+  sendJson(res, 200, { groups: groupsForUser(user.id) });
+}
+
+async function handleCreateGroup(req, res) {
+  const user = currentUser(req);
+  if (!user) return sendError(res, 401, '请先登录。');
+  if (!rateLimit(req, 'group', 30, 60 * 1000)) {
+    return sendError(res, 429, '操作有点频繁，歇一秒再试。');
+  }
+  const body = await readJson(req);
+  const name = cleanText(body.name, 30);
+  if (!name) return sendError(res, 400, '给小团体起个名字吧。');
+  let code = '';
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    code = makeGroupCode();
+    const info = db
+      .prepare('INSERT OR IGNORE INTO groups (id, name, owner_id, created_at) VALUES (?, ?, ?, ?)')
+      .run(code, name, user.id, nowIso());
+    if (info.changes > 0) break;
+    code = '';
+  }
+  if (!code) return sendError(res, 500, '团体 ID 生成失败，请重试。');
+  db.prepare(
+    'INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+  ).run(code, user.id, 'owner', nowIso());
+  const row = groupById(code, user.id);
+  sendJson(res, 201, { group: serialiseGroup(row) });
+}
+
+async function handleJoinGroup(req, res) {
+  const user = currentUser(req);
+  if (!user) return sendError(res, 401, '请先登录。');
+  if (!rateLimit(req, 'group', 30, 60 * 1000)) {
+    return sendError(res, 429, '操作有点频繁，歇一秒再试。');
+  }
+  const body = await readJson(req);
+  const code = normaliseGroupCode(body.id || body.code);
+  if (code.length < 4) return sendError(res, 400, '请输入有效的团体 ID。');
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(code);
+  if (!group) return sendError(res, 404, '没有找到这个团体，检查一下 ID。');
+  const existing = db
+    .prepare('SELECT 1 AS ok FROM group_members WHERE group_id = ? AND user_id = ?')
+    .get(code, user.id);
+  db.prepare(
+    'INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'
+  ).run(code, user.id, 'member', nowIso());
+  const row = groupById(code, user.id);
+  sendJson(res, 200, { group: serialiseGroup(row), joined: !existing });
 }
 
 async function handleSearch(req, res, url) {
@@ -1375,6 +1858,9 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true });
       }
       if (apiPath === '/me' && method === 'GET') return await handleMe(req, res);
+      if (apiPath === '/groups' && method === 'GET') return await handleGroups(req, res);
+      if (apiPath === '/groups' && method === 'POST') return await handleCreateGroup(req, res);
+      if (apiPath === '/groups/join' && method === 'POST') return await handleJoinGroup(req, res);
       if (apiPath === '/markers' && method === 'GET') return await handleMarkers(req, res, url);
       if (apiPath === '/markers' && method === 'POST') return await handleSaveMarker(req, res);
       const markerMatch = apiPath.match(/^\/markers\/(\d+)$/);

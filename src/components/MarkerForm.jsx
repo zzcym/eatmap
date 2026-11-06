@@ -9,16 +9,20 @@ import {
   MapPin,
   Sparkles,
   Trash2,
+  UsersRound,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
 import { formatLatLng, geoKey } from '../lib/geo.js';
 import CategoryIcon from './CategoryIcon.jsx';
 
-export default function MarkerForm({ initial, onClose, onSaved, onDeleted }) {
+export default function MarkerForm({ initial, groups = [], onClose, onSaved, onDeleted }) {
   const [name, setName] = useState(initial.name || '');
   const [status, setStatus] = useState(initial.status === 'visited' ? 'visited' : 'want');
   const [memo, setMemo] = useState(initial.memo || '');
   const [isPublic, setIsPublic] = useState(Boolean(initial.isPublic));
+  const [groupIds, setGroupIds] = useState(
+    Array.isArray(initial.groupIds) ? initial.groupIds : []
+  );
   const [nameTouched, setNameTouched] = useState(Boolean(initial.name));
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -68,6 +72,7 @@ export default function MarkerForm({ initial, onClose, onSaved, onDeleted }) {
           status,
           memo,
           isPublic: status === 'visited' && isPublic,
+          groupIds,
         });
       } else {
         data = await api.saveMarker({
@@ -83,6 +88,7 @@ export default function MarkerForm({ initial, onClose, onSaved, onDeleted }) {
           status,
           memo,
           isPublic: status === 'visited' && isPublic,
+          groupIds,
         });
       }
       onSaved(data.marker, status === 'visited' && isPublic);
@@ -195,7 +201,7 @@ export default function MarkerForm({ initial, onClose, onSaved, onDeleted }) {
         <label className="field">
           <span className="field-label">
             备忘录
-            <em>只有你能看到，除非公开为评价</em>
+            <em>只有你、以及你共享的小团体成员能看到</em>
           </span>
           <span className="field-shell textarea-shell">
             <textarea
@@ -236,6 +242,46 @@ export default function MarkerForm({ initial, onClose, onSaved, onDeleted }) {
           >
             <span />
           </button>
+        </div>
+
+        <div className="group-share-block">
+          <div className="group-share-head">
+            <span className="field-label">
+              <UsersRound size={14} /> 共享给小团体
+            </span>
+            <em>{groups.length ? '成员点开地点可见' : '可选'}</em>
+          </div>
+          {groups.length > 0 ? (
+            <div className="group-choice-list">
+              {groups.map((group) => {
+                const checked = groupIds.includes(group.id);
+                return (
+                  <label className={`group-choice ${checked ? 'checked' : ''}`} key={group.id}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setGroupIds((current) =>
+                          current.includes(group.id)
+                            ? current.filter((id) => id !== group.id)
+                            : [...current, group.id]
+                        )
+                      }
+                    />
+                    <span className="group-choice-check"><Check size={12} /></span>
+                    <span className="group-choice-copy">
+                      <strong>{group.name}</strong>
+                      <small>ID {group.id} · {group.memberCount} 人</small>
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="group-share-empty">
+              还没有小团体。先在右上角头像 → 「小团体」里创建或加入，再回来勾选。
+            </p>
+          )}
         </div>
 
         {error && <p className="form-error" role="alert">{error}</p>}

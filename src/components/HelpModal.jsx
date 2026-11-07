@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import {
   ArrowRight,
   Globe2,
+  List as ListIcon,
   MapPin,
   MousePointer2,
   Search,
@@ -25,6 +26,11 @@ const STEPS = [
     icon: MapPin,
     title: '待玩与已玩',
     body: '给地点选择「待玩」或「已玩」，写下只属于你的备忘录；随时可以改。',
+  },
+  {
+    icon: ListIcon,
+    title: '用列表看全部地点',
+    body: '点顶部的列表按钮，可以按当前范围查看所有地点。支持按区域或类型分组，按标记时间、标记人数、最近更新或名称排序，也可以筛选类型和状态。',
   },
   {
     icon: Sparkles,

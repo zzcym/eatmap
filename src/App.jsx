@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   HelpCircle,
+  List as ListIcon,
   LoaderCircle,
   MapPin,
   MousePointer2,
@@ -19,6 +20,7 @@ import MapView from './components/MapView.jsx';
 import HelpModal from './components/HelpModal.jsx';
 import Logo from './components/Logo.jsx';
 import MarkerForm from './components/MarkerForm.jsx';
+import PlaceList from './components/PlaceList.jsx';
 import PreviewPanel from './components/PreviewPanel.jsx';
 import ScopeSwitch from './components/ScopeSwitch.jsx';
 import SearchBar from './components/SearchBar.jsx';
@@ -524,9 +526,47 @@ export default function App() {
     setReloadTick((tick) => tick + 1);
   }, [loadGroups]);
 
+  const openList = useCallback(() => {
+    if (panel === 'list') {
+      closePanel();
+      return;
+    }
+    if (panel === 'add') {
+      notify('先保存或取消当前标记，再看地点列表。', 'error');
+      return;
+    }
+    detailReq.current += 1;
+    setPanel('list');
+    setDetail(null);
+    setDetailLoading(false);
+    setDetailError('');
+    setSelectedKey(null);
+    setPreview(null);
+    setDraft(null);
+    map?.easeTo({ padding: mapPadding(true), duration: 320 });
+  }, [panel, closePanel, map, notify]);
+
+  const handleListSelect = useCallback(
+    (item) => {
+      if (!item?.placeKey && !item?.key) return;
+      loadDetail(item);
+    },
+    [loadDetail]
+  );
+
   const handleScopeChange = useCallback(
     (next) => {
       if (next === scope) return;
+      if (panel === 'list') {
+        setScope(next);
+        try {
+          localStorage.setItem(SCOPE_KEY, next);
+        } catch {}
+        if (next === 'group' && groups.length === 0) {
+          setTimeout(() => openGroups(), 0);
+        }
+        return;
+      }
       closePanel();
       setScope(next);
       try {
@@ -536,7 +576,7 @@ export default function App() {
         setTimeout(() => openGroups(), 0);
       }
     },
-    [closePanel, scope, groups.length, openGroups]
+    [closePanel, scope, panel, groups.length, openGroups]
   );
 
   const handleLogout = useCallback(async () => {
@@ -643,6 +683,15 @@ export default function App() {
           onClose={closePanel}
         />
       )}
+      {panel === 'list' && (
+        <PlaceList
+          markers={markers}
+          scope={scope}
+          loading={markersLoading}
+          onClose={closePanel}
+          onSelect={handleListSelect}
+        />
+      )}
       {panel === 'groups' && (
         <GroupPanel
           groups={groups}
@@ -686,6 +735,15 @@ export default function App() {
             </div>
             <div className="topbar-right">
               <ScopeSwitch scope={scope} onChange={handleScopeChange} />
+              <button
+                type="button"
+                className={`icon-button list-button ${panel === 'list' ? 'active' : ''}`}
+                onClick={openList}
+                aria-label="地点列表"
+                title="地点列表"
+              >
+                <ListIcon size={18} />
+              </button>
               <button
                 type="button"
                 className="icon-button help-button"

@@ -1361,7 +1361,15 @@ async function handleMarkers(req, res, url) {
          ORDER BY m.updated_at DESC`
       )
       .all(user.id);
-    const items = rows.map(serialiseMine);
+    const items = rows.map((row) => {
+      const item = serialiseMine(row);
+      return {
+        ...item,
+        peopleCount: 1,
+        markedAt: item.createdAt,
+        lastUpdated: item.updatedAt,
+      };
+    });
     const summary = {
       want: items.filter((m) => m.status === 'want').length,
       visited: items.filter((m) => m.status === 'visited').length,
@@ -1375,10 +1383,11 @@ async function handleMarkers(req, res, url) {
   if (scope === 'group') {
     const rows = db
       .prepare(
-        `SELECT p.place_key, p.name, p.lat, p.lng,
+        `SELECT p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
                 COUNT(DISTINCT m.user_id) AS group_count,
                 COUNT(DISTINCT m.id) AS share_count,
                 GROUP_CONCAT(DISTINCT g.name) AS group_names,
+                MIN(m.created_at) AS first_marked,
                 MAX(m.updated_at) AS last_updated,
                 MAX(CASE WHEN m.status = 'visited' THEN 1 ELSE 0 END) AS has_visited
          FROM places p
@@ -1409,10 +1418,15 @@ async function handleMarkers(req, res, url) {
         name: row.name,
         lat: row.lat,
         lng: row.lng,
+        address: row.address || '',
+        country: row.country || '',
+        category: row.category || 'other',
         groupCount: Number(row.group_count),
         shareCount: Number(row.share_count),
+        peopleCount: Number(row.group_count),
         groupNames: row.group_names ? String(row.group_names).split(',').filter(Boolean) : [],
         status: Number(row.has_visited) ? 'visited' : 'want',
+        markedAt: row.first_marked,
         lastUpdated: row.last_updated,
         myStatus: mine?.status || null,
         myIsPublic: mine ? Boolean(mine.is_public) : false,
@@ -1430,8 +1444,10 @@ async function handleMarkers(req, res, url) {
 
   const rows = db
     .prepare(
-      `SELECT p.place_key, p.name, p.lat, p.lng,
-              COUNT(m.id) AS public_count, MAX(m.updated_at) AS last_updated
+      `SELECT p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+              COUNT(m.id) AS public_count,
+              MIN(m.created_at) AS first_marked,
+              MAX(m.updated_at) AS last_updated
        FROM places p
        JOIN markers m ON m.place_id = p.id
        WHERE m.status = 'visited' AND m.is_public = 1
@@ -1465,7 +1481,13 @@ async function handleMarkers(req, res, url) {
       name: row.name,
       lat: row.lat,
       lng: row.lng,
+      address: row.address || '',
+      country: row.country || '',
+      category: row.category || 'other',
+      status: 'visited',
       publicCount: Number(row.public_count),
+      peopleCount: Number(row.public_count),
+      markedAt: row.first_marked,
       lastUpdated: row.last_updated,
       myStatus: mine?.status || null,
       myIsPublic: mine ? Boolean(mine.is_public) : false,

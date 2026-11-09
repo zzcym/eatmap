@@ -4106,3 +4106,82 @@ textarea {
     font-size: 8px;
   }
 }
+
+/* Group copy / leave ----------------------------------------------------- */
+
+.group-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(94, 234, 212, 0.2);
+  border-radius: 6px;
+  color: var(--mint);
+  background: rgba(94, 234, 212, 0.07);
+  font-size: 9.5px;
+  font-weight: 500;
+}
+
+.group-copy:hover {
+  border-color: rgba(94, 234, 212, 0.38);
+  background: rgba(94, 234, 212, 0.12);
+}
+
+.group-copy:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.group-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.group-leave {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted-2);
+  background: transparent;
+}
+
+.group-leave:hover {
+  color: var(--coral);
+  border-color: rgba(251, 113, 133, 0.18);
+  background: rgba(251, 113, 133, 0.07);
+}
+
+.group-leave:disabled {
+  opacity: 0.5;
+}
+
+.group-leave-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid rgba(251, 113, 133, 0.16);
+  border-radius: 10px;
+  background: rgba(251, 113, 133, 0.045);
+  color: var(--muted);
+  font-size: 9.5px;
+  line-height: 1.6;
+}
+
+.group-leave-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.group-leave-actions button {
+  padding: 4px 8px;
+  border-radius: 5px;
+  font-size: 9.5px;
+}

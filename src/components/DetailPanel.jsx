@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Clipboard,
+  Copy,
   Footprints,
   Heart,
   LoaderCircle,
@@ -34,7 +35,7 @@ function ReviewCard({ review, isMine }) {
   );
 }
 
-function GroupShareCard({ share }) {
+function GroupShareCard({ share, canCopy, onCopy, copying }) {
   const visited = share.status === 'visited';
   return (
     <article className="group-share-card">
@@ -55,6 +56,17 @@ function GroupShareCard({ share }) {
           </span>
         )}
         <p>{share.memo || '只留下了足迹，没有写文字。'}</p>
+        {canCopy && (
+          <button
+            type="button"
+            className="group-copy"
+            onClick={() => onCopy?.(share)}
+            disabled={copying}
+          >
+            {copying ? <LoaderCircle size={12} className="spin" /> : <Copy size={12} />}
+            {copying ? '复制中…' : '复制到我的标记'}
+          </button>
+        )}
       </div>
     </article>
   );
@@ -70,12 +82,24 @@ export default function DetailPanel({
   onAdd,
   onLocate,
   onRetry,
+  onCopyShare,
 }) {
   const [copied, setCopied] = useState(false);
+  const [copyingId, setCopyingId] = useState(null);
 
   useEffect(() => {
     setCopied(false);
   }, [detail?.place?.key]);
+
+  async function copyShare(share) {
+    if (!onCopyShare || copyingId) return;
+    setCopyingId(share.id);
+    try {
+      await onCopyShare(share);
+    } finally {
+      setCopyingId(null);
+    }
+  }
 
   async function copyCoords() {
     if (!detail) return;
@@ -249,7 +273,13 @@ export default function DetailPanel({
             </header>
             <div className="review-list">
               {groupShares.map((share) => (
-                <GroupShareCard key={share.id} share={share} />
+                <GroupShareCard
+                  key={share.id}
+                  share={share}
+                  canCopy={!mine}
+                  copying={copyingId === share.id}
+                  onCopy={copyShare}
+                />
               ))}
             </div>
           </section>

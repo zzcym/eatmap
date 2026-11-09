@@ -5,6 +5,7 @@ import {
   KeyRound,
   LoaderCircle,
   LogIn,
+  LogOut,
   Plus,
   UsersRound,
   X,
@@ -18,6 +19,8 @@ export default function GroupPanel({ groups = [], onClose, onChanged, notify }) 
   const [error, setError] = useState('');
   const [copied, setCopied] = useState('');
   const [createdCode, setCreatedCode] = useState('');
+  const [confirmLeave, setConfirmLeave] = useState('');
+  const [leaving, setLeaving] = useState('');
 
   async function create(event) {
     event.preventDefault();
@@ -65,6 +68,28 @@ export default function GroupPanel({ groups = [], onClose, onChanged, notify }) 
     }
   }
 
+  async function leave(group) {
+    if (leaving || busy) return;
+    setLeaving(group.id);
+    setError('');
+    try {
+      const data = await api.leaveGroup(group.id);
+      setConfirmLeave('');
+      if (data.dissolved) {
+        notify?.('小团体已解散');
+      } else if (data.newOwner) {
+        notify?.(`已退出，团长已转给 ${data.newOwner}`);
+      } else {
+        notify?.(`已退出「${data.group}」`);
+      }
+      await onChanged?.();
+    } catch (err) {
+      setError(err.message || '退出失败，请重试。');
+    } finally {
+      setLeaving('');
+    }
+  }
+
   async function copyCode(value) {
     try {
       await navigator.clipboard.writeText(value);
@@ -90,8 +115,8 @@ export default function GroupPanel({ groups = [], onClose, onChanged, notify }) 
 
       <div className="panel-body group-body">
         <p className="group-intro">
-          创建一个小团体，把 ID 发给朋友；他们加入后，就能看到你选择共享的标记和备忘录。
-          没有共享的标记仍然只有自己可见。
+          创建一个小团体，把 ID 发给朋友；他们加入后，就能看到你选择共享的标记和备忘录，
+          也可以复制成自己的标记。没有共享的标记仍然只有自己可见。
         </p>
 
         {createdCode && (
@@ -159,32 +184,78 @@ export default function GroupPanel({ groups = [], onClose, onChanged, notify }) 
           <p className="group-empty">还没有加入任何小团体。创建一个，或者向朋友要一个 ID。</p>
         ) : (
           <div className="group-list">
-            {groups.map((group) => (
-              <article className="group-card" key={group.id}>
-                <span className="group-card-icon"><UsersRound size={17} /></span>
-                <div className="group-card-main">
-                  <strong>{group.name}</strong>
-                  <span>
-                    {group.memberCount} 位成员
-                    {group.role === 'owner' ? ' · 我创建的' : ''}
-                  </span>
+            {groups.map((group) => {
+              const owner = group.role === 'owner';
+              const lastOwner = owner && group.memberCount <= 1;
+              return (
+                <div className="group-row" key={group.id}>
+                  <article className="group-card">
+                    <span className="group-card-icon"><UsersRound size={17} /></span>
+                    <div className="group-card-main">
+                      <strong>{group.name}</strong>
+                      <span>
+                        {group.memberCount} 位成员
+                        {owner ? ' · 我创建的' : ''}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="group-code"
+                      onClick={() => copyCode(group.id)}
+                      title="复制团体 ID"
+                    >
+                      {copied === group.id ? <Check size={13} /> : <Copy size={13} />}
+                      {group.id}
+                    </button>
+                    <button
+                      type="button"
+                      className="group-leave"
+                      onClick={() => setConfirmLeave(group.id)}
+                      aria-label={lastOwner ? '解散小团体' : '退出小团体'}
+                      title={lastOwner ? '解散小团体' : owner ? '退出并转让团长' : '退出小团体'}
+                      disabled={Boolean(leaving)}
+                    >
+                      <LogOut size={14} />
+                    </button>
+                  </article>
+                  {confirmLeave === group.id && (
+                    <div className="group-leave-confirm">
+                      <span>
+                        {lastOwner
+                          ? '你是最后一位成员，退出会解散这个小团体。'
+                          : owner
+                            ? '退出后团长会转给最早加入的成员，你共享的标记会从团体移除。'
+                            : '退出后，你共享给这个小团体的标记会一并移除。'}
+                      </span>
+                      <div className="group-leave-actions">
+                        <button
+                          type="button"
+                          className="text-danger"
+                          onClick={() => leave(group)}
+                          disabled={leaving === group.id}
+                        >
+                          {leaving === group.id ? '退出中…' : lastOwner ? '确定解散' : '确定退出'}
+                        </button>
+                        <button
+                          type="button"
+                          className="text-muted"
+                          onClick={() => setConfirmLeave('')}
+                          disabled={Boolean(leaving)}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  className="group-code"
-                  onClick={() => copyCode(group.id)}
-                  title="复制团体 ID"
-                >
-                  {copied === group.id ? <Check size={13} /> : <Copy size={13} />}
-                  {group.id}
-                </button>
-              </article>
-            ))}
+              );
+            })}
           </div>
         )}
 
         <p className="group-footnote">
-          共享方式：编辑任意标记，在「共享给小团体」里勾选。小团体成员点开地点，就能看到对应的标记和备忘录。
+          共享方式：编辑任意标记，在「共享给小团体」里勾选。成员点开地点，就能看到标记和备忘录。
+          点右侧退出按钮可离开团体；团长退出会自动转让或解散。
         </p>
       </div>
     </section>

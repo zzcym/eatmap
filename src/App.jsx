@@ -323,6 +323,30 @@ export default function App() {
     [flyTo]
   );
 
+  const handleCopyShare = useCallback(
+    async (share) => {
+      if (!share?.id) return;
+      try {
+        const copied = await api.copyMarker(share.id);
+        setDetail((current) =>
+          current ? { ...current, mine: copied.marker } : current
+        );
+        notify('已复制到我的标记');
+        setReloadTick((tick) => tick + 1);
+        const key = detail?.place?.key;
+        if (key) {
+          try {
+            const next = await api.place(key);
+            setDetail(next);
+          } catch {}
+        }
+      } catch (error) {
+        notify(error.message || '复制失败，请重试。', 'error');
+      }
+    },
+    [detail?.place?.key, notify]
+  );
+
   const handleSelectSearch = useCallback(
     async (place) => {
       const key = place.key || geoKey(place.lat, place.lng);
@@ -657,6 +681,7 @@ export default function App() {
             setPanel('add');
           }}
           onLocate={() => detail && flyTo(detail.place, { zoom: Math.max(map?.getZoom() || 0, 18), panelOpen: true })}
+          onCopyShare={handleCopyShare}
           onRetry={() => {
             const target = detail?.place || { placeKey: selectedKey };
             if (target.placeKey) loadDetail(target);

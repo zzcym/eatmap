@@ -53,11 +53,14 @@ export const api = {
   groups: () => request('/groups'),
   createGroup: (name) => request('/groups', { method: 'POST', ...jsonBody({ name }) }),
   joinGroup: (id) => request('/groups/join', { method: 'POST', ...jsonBody({ id }) }),
+  leaveGroup: (id) => request('/groups/leave', { method: 'POST', ...jsonBody({ id }) }),
   place: (key) => request(`/places/${encodeURIComponent(key)}`),
   saveMarker: (payload) => request('/markers', { method: 'POST', ...jsonBody(payload) }),
   updateMarker: (id, payload) =>
     request(`/markers/${id}`, { method: 'PATCH', ...jsonBody(payload) }),
   deleteMarker: (id) => request(`/markers/${id}`, { method: 'DELETE' }),
+  copyMarker: (sourceId) =>
+    request('/markers/copy', { method: 'POST', ...jsonBody({ sourceId }) }),
   search: (query, signal, viewport) => {
     const params = new URLSearchParams({ q: query });
     if (viewport && Number.isFinite(viewport.lat) && Number.isFinite(viewport.lng)) {

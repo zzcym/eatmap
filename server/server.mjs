@@ -1733,6 +1733,123 @@ async function handleJoinGroup(req, res) {
   sendJson(res, 200, { group: serialiseGroup(row), joined: !existing });
 }
 
+async function handleLeaveGroup(req, res) {
+  const user = currentUser(req);
+  if (!user) return sendError(res, 401, '请先登录。');
+  if (!rateLimit(req, 'group', 30, 60 * 1000)) {
+    return sendError(res, 429, '操作有点频繁，歇一秒再试。');
+  }
+  const body = await readJson(req);
+  const code = normaliseGroupCode(body.id || body.code);
+  const group = db.prepare('SELECT * FROM groups WHERE id = ?').get(code);
+  if (!group) return sendError(res, 404, '没有找到这个团体。');
+  const member = db
+    .prepare('SELECT role FROM group_members WHERE group_id = ? AND user_id = ?')
+    .get(code, user.id);
+  if (!member) return sendError(res, 404, '你不在这个团体里。');
+
+  let dissolved = false;
+  let newOwner = null;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // 离开团体时，自己共享给这个团体的标记也一并撤回。
+    db.prepare(
+      `DELETE FROM marker_groups
+       WHERE group_id = ?
+         AND marker_id IN (SELECT id FROM markers WHERE user_id = ?)`
+    ).run(code, user.id);
+    db.prepare('DELETE FROM group_members WHERE group_id = ? AND user_id = ?').run(code, user.id);
+
+    if (group.owner_id === user.id) {
+      const next = db
+        .prepare(
+          `SELECT gm.user_id, u.username
+           FROM group_members gm JOIN users u ON u.id = gm.user_id
+           WHERE gm.group_id = ?
+           ORDER BY gm.joined_at ASC, gm.user_id ASC
+           LIMIT 1`
+        )
+        .get(code);
+      if (next) {
+        db.prepare('UPDATE groups SET owner_id = ? WHERE id = ?').run(next.user_id, code);
+        db.prepare(
+          'UPDATE group_members SET role = ? WHERE group_id = ? AND user_id = ?'
+        ).run('owner', code, next.user_id);
+        newOwner = next.username;
+      } else {
+        db.prepare('DELETE FROM groups WHERE id = ?').run(code);
+        dissolved = true;
+      }
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  sendJson(res, 200, {
+    left: true,
+    dissolved,
+    newOwner,
+    group: group.name,
+  });
+}
+
+async function handleCopyMarker(req, res) {
+  const user = currentUser(req);
+  if (!user) return sendError(res, 401, '请先登录。');
+  if (!rateLimit(req, 'copy', 40, 60 * 1000)) {
+    return sendError(res, 429, '操作有点频繁，歇一秒再试。');
+  }
+  const body = await readJson(req);
+  const sourceId = Number(body.sourceId || body.id);
+  if (!Number.isInteger(sourceId) || sourceId <= 0) {
+    return sendError(res, 400, '标记 ID 无效。');
+  }
+  const source = db
+    .prepare(
+      `SELECT m.*, p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category
+       FROM markers m JOIN places p ON p.id = m.place_id
+       WHERE m.id = ?`
+    )
+    .get(sourceId);
+  if (!source) return sendError(res, 404, '这条共享标记已经不存在。');
+  if (source.user_id === user.id) return sendError(res, 409, '这已经是你自己的标记。');
+  const visible = db
+    .prepare(
+      `SELECT 1 AS ok
+       FROM marker_groups mg
+       JOIN group_members gm ON gm.group_id = mg.group_id
+       WHERE mg.marker_id = ? AND gm.user_id = ?
+       LIMIT 1`
+    )
+    .get(sourceId, user.id);
+  if (!visible) return sendError(res, 404, '这条标记没有共享给你所在的小团体。');
+  const existing = db
+    .prepare('SELECT id FROM markers WHERE user_id = ? AND place_id = ?')
+    .get(user.id, source.place_id);
+  if (existing) return sendError(res, 409, '你已经标记过这个地点了。');
+
+  const timestamp = nowIso();
+  const info = db
+    .prepare(
+      `INSERT INTO markers (user_id, place_id, status, memo, is_public, created_at, updated_at)
+       VALUES (?, ?, ?, ?, 0, ?, ?)`
+    )
+    .run(user.id, source.place_id, source.status, source.memo || '', timestamp, timestamp);
+  const saved = db
+    .prepare(
+      `SELECT m.id, m.status, m.memo, m.is_public, m.created_at, m.updated_at,
+              p.place_key, p.name, p.lat, p.lng, p.address, p.country, p.category,
+              (SELECT GROUP_CONCAT(group_id) FROM marker_groups WHERE marker_id = m.id) AS group_ids
+       FROM markers m JOIN places p ON p.id = m.place_id
+       WHERE m.id = ?`
+    )
+    .get(Number(info.lastInsertRowid));
+  const marker = serialiseMine(saved);
+  marker.groups = [];
+  sendJson(res, 201, { marker });
+}
+
 async function handleSearch(req, res, url) {
   const user = currentUser(req);
   if (!user) return sendError(res, 401, '请先登录。');
@@ -1883,8 +2000,10 @@ const server = http.createServer(async (req, res) => {
       if (apiPath === '/groups' && method === 'GET') return await handleGroups(req, res);
       if (apiPath === '/groups' && method === 'POST') return await handleCreateGroup(req, res);
       if (apiPath === '/groups/join' && method === 'POST') return await handleJoinGroup(req, res);
+      if (apiPath === '/groups/leave' && method === 'POST') return await handleLeaveGroup(req, res);
       if (apiPath === '/markers' && method === 'GET') return await handleMarkers(req, res, url);
       if (apiPath === '/markers' && method === 'POST') return await handleSaveMarker(req, res);
+      if (apiPath === '/markers/copy' && method === 'POST') return await handleCopyMarker(req, res);
       const markerMatch = apiPath.match(/^\/markers\/(\d+)$/);
       if (markerMatch && method === 'PATCH') {
         return await handleUpdateMarker(req, res, Number(markerMatch[1]));
